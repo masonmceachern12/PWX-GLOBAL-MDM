@@ -224,3 +224,22 @@ export interface ChromeManagedProfile {
   };
 }
 
+export interface ChromeBrowserRecord {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  machineName: string;
+  osPlatform: string;
+  osVersion: string;
+  chromeVersion: string;
+  orgUnitPath: string;
+  signedInUsers: string;
+  policyCount: number;
+  extensionCount: number;
+  lastActivityText: string;
+  source: 'Google Admin CSV' | 'Manual Entry' | 'Chrome Extension';
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+

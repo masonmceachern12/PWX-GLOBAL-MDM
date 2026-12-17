@@ -444,6 +444,93 @@
         "notes",
         "createdAt"
       ]
+    },
+    "ChromeBrowserRecord": {
+      "title": "ChromeBrowserRecord",
+      "description": "Enrolled Chrome browser and signed-in user record imported from Google Admin CSV or added manually.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "machineName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "osPlatform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "osVersion": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "chromeVersion": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "orgUnitPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "signedInUsers": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "policyCount": {
+          "type": "number"
+        },
+        "extensionCount": {
+          "type": "number"
+        },
+        "lastActivityText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "enum": ["Google Admin CSV", "Manual Entry", "Chrome Extension"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "machineName",
+        "osPlatform",
+        "osVersion",
+        "chromeVersion",
+        "orgUnitPath",
+        "signedInUsers",
+        "policyCount",
+        "extensionCount",
+        "lastActivityText",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -470,6 +557,10 @@
     "/auditCommands/{commandId}": {
       "schema": { "$ref": "#/entities/AuditCommand" },
       "description": "Chronological MDM remote command and audit trail."
+    },
+    "/chromeBrowsers/{browserId}": {
+      "schema": { "$ref": "#/entities/ChromeBrowserRecord" },
+      "description": "Enrolled Chrome browsers and signed-in users imported from Google Admin."
     }
   }
 }

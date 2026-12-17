@@ -189,6 +189,33 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidChromeBrowserRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'machineName', 'osPlatform', 'osVersion',
+          'chromeVersion', 'orgUnitPath', 'signedInUsers', 'policyCount',
+          'extensionCount', 'lastActivityText', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'machineName', 'osPlatform', 'osVersion',
+          'chromeVersion', 'orgUnitPath', 'signedInUsers', 'policyCount',
+          'extensionCount', 'lastActivityText', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128
+        && data.machineName is string && data.machineName.size() >= 1 && data.machineName.size() <= 100
+        && data.osPlatform is string && data.osPlatform.size() >= 1 && data.osPlatform.size() <= 40
+        && data.osVersion is string && data.osVersion.size() <= 40
+        && data.chromeVersion is string && data.chromeVersion.size() <= 40
+        && data.orgUnitPath is string && data.orgUnitPath.size() >= 1 && data.orgUnitPath.size() <= 120
+        && data.signedInUsers is string && data.signedInUsers.size() <= 500
+        && data.policyCount is int && data.policyCount >= 0 && data.policyCount <= 10000
+        && data.extensionCount is int && data.extensionCount >= 0 && data.extensionCount <= 10000
+        && data.lastActivityText is string && data.lastActivityText.size() <= 64
+        && data.source is string && data.source in ['Google Admin CSV', 'Manual Entry', 'Chrome Extension']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -352,6 +379,36 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Imported / Registered Chrome Browsers
+    match /chromeBrowsers/{browserId} {
+      allow get: if isValidId(browserId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(browserId)
+        && isValidChromeBrowserRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(browserId)
+        && isValidChromeBrowserRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isResourceOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'machineName', 'osPlatform', 'osVersion', 'chromeVersion',
+              'orgUnitPath', 'signedInUsers', 'policyCount', 'extensionCount',
+              'lastActivityText', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(browserId) && (isResourceOwner() || isAdmin());
     }
   }
 }

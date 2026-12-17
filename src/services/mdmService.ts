@@ -5,6 +5,7 @@ import {
   limit,
   query,
   serverTimestamp,
+  setDoc,
   Timestamp,
   updateDoc,
   where,
@@ -16,6 +17,7 @@ import {
   MDM_LIMITS,
   type AppAssignment,
   type AuditAction,
+  type ChromeBrowserRecord,
   type CompliancePolicy,
   type ComplianceStatus,
   type DeviceOwnership,
@@ -853,3 +855,326 @@ export async function seedSampleFleet(ownerId: string, actorEmail: string): Prom
     handleFirestoreError(error, OperationType.WRITE, 'devices');
   }
 }
+
+function parseCsvRows(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i += 1) {
+    const ch = csvText[i];
+    const next = csvText[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && next === '\n') i += 1;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((c) => c.length > 0)) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+export async function importGoogleAdminChromeCsv(
+  ownerId: string,
+  actorEmail: string,
+  csvText: string
+): Promise<number> {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) {
+    throw new Error('CSV file must include a header row and at least one browser row.');
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const findCol = (candidates: string[]) =>
+    headers.findIndex((h) => candidates.some((c) => h.includes(c)));
+
+  const idxMachine = findCol(['machinename', 'machine', 'hostname', 'name', 'device']);
+  const idxDeviceId = findCol(['deviceid', 'browserid', 'virtualdeviceid', 'id']);
+  const idxOs = findCol(['osplatform', 'platform', 'os']);
+  const idxOsVer = findCol(['osversion']);
+  const idxChromeVer = findCol(['chromeversion', 'browserversion', 'version']);
+  const idxOu = findCol(['organizationalunit', 'orgunit', 'ou']);
+  const idxUsers = findCol(['recentuser', 'signedin', 'user', 'email', 'profile']);
+  const idxPolicies = findCol(['polic']);
+  const idxExtensions = findCol(['extension']);
+  const idxActivity = findCol(['lastactivity', 'lastsync', 'activity', 'lastseen']);
+
+  const dataRows = rows.slice(1, 201);
+  if (dataRows.length === 0) {
+    throw new Error('No browser records found in CSV.');
+  }
+
+  let imported = 0;
+  for (let start = 0; start < dataRows.length; start += 50) {
+    const chunk = dataRows.slice(start, start + 50);
+    const batch = writeBatch(db);
+
+    for (const r of chunk) {
+      const machineName = sanitizeText(
+        (idxMachine >= 0 ? r[idxMachine] : '') || `Chrome-Endpoint-${imported + 1}`,
+        100
+      );
+      const rawId = idxDeviceId >= 0 ? r[idxDeviceId] : '';
+      const deviceId = sanitizeText(rawId || `cb-${Date.now()}-${imported}`, 128);
+      const osPlatform = sanitizeText((idxOs >= 0 ? r[idxOs] : '') || 'Unknown', 40);
+      const osVersion = sanitizeText(idxOsVer >= 0 ? r[idxOsVer] || '' : '', 40);
+      const chromeVersion = sanitizeText(idxChromeVer >= 0 ? r[idxChromeVer] || '' : '', 40);
+      const orgUnitPath = sanitizeText((idxOu >= 0 ? r[idxOu] : '') || '/', 120);
+      const signedInUsers = sanitizeText(idxUsers >= 0 ? r[idxUsers] || '' : '', 500);
+      const policyCount = Math.max(0, Math.min(10000, Number.parseInt(idxPolicies >= 0 ? r[idxPolicies] || '0' : '0', 10) || 0));
+      const extensionCount = Math.max(0, Math.min(10000, Number.parseInt(idxExtensions >= 0 ? r[idxExtensions] || '0' : '0', 10) || 0));
+      const lastActivityText = sanitizeText(idxActivity >= 0 ? r[idxActivity] || '' : '', 64);
+
+      const docRef = doc(collection(db, 'chromeBrowsers'));
+      batch.set(docRef, {
+        ownerId,
+        deviceId,
+        machineName,
+        osPlatform,
+        osVersion,
+        chromeVersion,
+        orgUnitPath,
+        signedInUsers,
+        policyCount,
+        extensionCount,
+        lastActivityText,
+        source: 'Google Admin CSV',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      imported += 1;
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'chromeBrowsers');
+    }
+  }
+
+  try {
+    await addDoc(collection(db, 'auditCommands'), {
+      ownerId,
+      deviceId: '',
+      deviceName: 'Chrome Fleet',
+      action: 'Enroll' satisfies AuditAction,
+      targetLabel: `Imported ${imported} Chrome browsers (CSV)`,
+      actorEmail: sanitizeText(actorEmail, MDM_LIMITS.emailMax),
+      status: 'Completed',
+      notes: sanitizeText(`Imported ${imported} Google Admin Chrome browser records.`, MDM_LIMITS.notesMax),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'auditCommands');
+  }
+
+  return imported;
+}
+
+export async function createManualChromeBrowser(
+  ownerId: string,
+  actorEmail: string,
+  input: {
+    machineName: string;
+    osPlatform: string;
+    osVersion: string;
+    chromeVersion: string;
+    orgUnitPath: string;
+    signedInUsers: string;
+  }
+): Promise<void> {
+  const machineName = sanitizeText(input.machineName, 100);
+  const osPlatform = sanitizeText(input.osPlatform || 'Windows', 40);
+  const osVersion = sanitizeText(input.osVersion, 40);
+  const chromeVersion = sanitizeText(input.chromeVersion, 40);
+  const orgUnitPath = sanitizeText(input.orgUnitPath || '/', 120);
+  const signedInUsers = sanitizeText(input.signedInUsers, 500);
+
+  if (!machineName) {
+    throw new Error('Machine name is required.');
+  }
+
+  const deviceId = `cb-${Math.random().toString(36).substring(2, 10)}`;
+  const batch = writeBatch(db);
+  const ref = doc(collection(db, 'chromeBrowsers'));
+  const auditRef = doc(collection(db, 'auditCommands'));
+
+  batch.set(ref, {
+    ownerId,
+    deviceId,
+    machineName,
+    osPlatform,
+    osVersion,
+    chromeVersion,
+    orgUnitPath,
+    signedInUsers,
+    policyCount: 0,
+    extensionCount: 0,
+    lastActivityText: 'Just now',
+    source: 'Manual Entry',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(auditRef, {
+    ownerId,
+    deviceId: ref.id,
+    deviceName: machineName,
+    action: 'Enroll' satisfies AuditAction,
+    targetLabel: `${machineName} (Chrome)`,
+    actorEmail: sanitizeText(actorEmail, MDM_LIMITS.emailMax),
+    status: 'Completed',
+    notes: sanitizeText(`Registered Chrome browser with signed-in users: ${signedInUsers || 'none'}.`, MDM_LIMITS.notesMax),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'chromeBrowsers');
+  }
+}
+
+export async function deleteChromeBrowserRecord(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'chromeBrowsers', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `chromeBrowsers/${id}`);
+  }
+}
+
+export interface SyncedExtensionBrowserInput {
+  deviceId: string;
+  machineName: string;
+  osPlatform: string;
+  osVersion: string;
+  chromeVersion: string;
+  orgUnitPath: string;
+  signedInUsers: string;
+  policyCount: number;
+  extensionCount: number;
+  lastActivityIso: string;
+}
+
+function formatActivityIso(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return 'Just now';
+  }
+}
+
+export async function upsertSyncedChromeBrowsers(
+  ownerId: string,
+  syncedItems: SyncedExtensionBrowserInput[],
+  existingSaved: ChromeBrowserRecord[]
+): Promise<void> {
+  const existingByDeviceId = new Map<string, ChromeBrowserRecord>();
+  for (const row of existingSaved) {
+    existingByDeviceId.set(row.deviceId, row);
+  }
+
+  for (const item of syncedItems.slice(0, 50)) {
+    const cleanDeviceId = sanitizeText(item.deviceId.replace(/[^a-zA-Z0-9_-]/g, ''), 80);
+    if (!cleanDeviceId) continue;
+
+    const machineName = sanitizeText(item.machineName || cleanDeviceId, 100) || cleanDeviceId;
+    const osPlatform = sanitizeText(item.osPlatform || 'Unknown', 40) || 'Unknown';
+    const osVersion = sanitizeText(item.osVersion || '', 40);
+    const chromeVersion = sanitizeText(item.chromeVersion || '', 40);
+    const orgUnitPath = sanitizeText(item.orgUnitPath || '/', 120) || '/';
+    const signedInUsers = sanitizeText(item.signedInUsers || '', 500);
+    const policyCount = Math.max(0, Math.min(10000, Math.round(item.policyCount || 0)));
+    const extensionCount = Math.max(0, Math.min(10000, Math.round(item.extensionCount || 0)));
+    const lastActivityText = sanitizeText(formatActivityIso(item.lastActivityIso), 64);
+
+    const existing = existingByDeviceId.get(cleanDeviceId);
+    if (existing) {
+      const changed =
+        existing.machineName !== machineName ||
+        existing.osPlatform !== osPlatform ||
+        existing.osVersion !== osVersion ||
+        existing.chromeVersion !== chromeVersion ||
+        existing.orgUnitPath !== orgUnitPath ||
+        existing.signedInUsers !== signedInUsers ||
+        existing.policyCount !== policyCount ||
+        existing.extensionCount !== extensionCount ||
+        existing.lastActivityText !== lastActivityText;
+      if (!changed) continue;
+
+      try {
+        await updateDoc(doc(db, 'chromeBrowsers', existing.id), {
+          machineName,
+          osPlatform,
+          osVersion,
+          chromeVersion,
+          orgUnitPath,
+          signedInUsers,
+          policyCount,
+          extensionCount,
+          lastActivityText,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `chromeBrowsers/${existing.id}`);
+      }
+    } else {
+      const safeDocId = `ext_${ownerId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 28)}_${cleanDeviceId}`.slice(0, 128);
+      try {
+        await setDoc(doc(db, 'chromeBrowsers', safeDocId), {
+          ownerId,
+          deviceId: cleanDeviceId,
+          machineName,
+          osPlatform,
+          osVersion,
+          chromeVersion,
+          orgUnitPath,
+          signedInUsers,
+          policyCount,
+          extensionCount,
+          lastActivityText,
+          source: 'Chrome Extension',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `chromeBrowsers/${safeDocId}`);
+      }
+    }
+  }
+}
+
+

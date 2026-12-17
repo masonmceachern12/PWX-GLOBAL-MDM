@@ -8,6 +8,7 @@ import {
   getCachedGoogleAccessToken,
   handleFirestoreError,
   OperationType,
+  setCachedGoogleAccessToken,
   signInWithGoogleAndCacheToken,
 } from '../lib/firebase';
 import { MDM_LIMITS, type UserProfile } from '../types/mdm';
@@ -20,6 +21,7 @@ interface AuthContextValue {
   signingIn: boolean;
   googleAccessToken: string | null;
   signInWithGoogle: () => Promise<string | null>;
+  setCustomGoogleAccessToken: (token: string | null) => void;
   clearGoogleAccessToken: () => void;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -115,6 +117,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const setCustomGoogleAccessToken = (token: string | null) => {
+    if (token) {
+      setCachedGoogleAccessToken(token);
+    } else {
+      clearCachedGoogleAccessToken();
+    }
+    setGoogleAccessToken(token);
+  };
+
   const clearGoogleAccessToken = () => {
     clearCachedGoogleAccessToken();
     setGoogleAccessToken(null);
@@ -143,6 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signingIn,
         googleAccessToken,
         signInWithGoogle,
+        setCustomGoogleAccessToken,
         clearGoogleAccessToken,
         signOutUser,
         refreshProfile,

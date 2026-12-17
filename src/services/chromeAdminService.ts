@@ -8,97 +8,93 @@ export interface ChromeFleetFetchResult {
   needsReauth: boolean;
 }
 
-interface DirectoryBrowsersResponse {
-  browsers?: ChromeBrowserDevice[];
-  nextPageToken?: string;
-  error?: { code?: number; message?: string; status?: string };
-}
-
-interface ChromeProfilesResponse {
-  chromeUserProfiles?: ChromeManagedProfile[];
-  profiles?: ChromeManagedProfile[];
-  nextPageToken?: string;
-  error?: { code?: number; message?: string; status?: string };
-}
-
-function formatGoogleApiError(status: number, rawMessage?: string): string {
-  if (status === 401) {
-    return 'Your Google Admin session expired. Please reconnect with Google to refresh access.';
-  }
-  if (status === 403) {
-    return (
-      rawMessage ||
-      'Access denied. Make sure you are signed in with a Google Workspace Admin account that has Chrome Browser Cloud Management read permissions.'
-    );
-  }
-  return rawMessage || `Google Admin request failed with status ${status}.`;
-}
-
 export async function fetchChromeFleet(accessToken: string): Promise<ChromeFleetFetchResult> {
-  const headers = {
-    Authorization: `Bearer ${accessToken}`,
-  };
+  const response = await fetch('/api/chrome-fleet', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
 
-  const [browsersOutcome, profilesOutcome] = await Promise.allSettled([
-    fetch(
-      'https://admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromebrowsers?projection=FULL&maxResults=100',
-      { headers }
-    ),
-    fetch(
-      'https://chromemanagement.googleapis.com/v1/customers/my_customer/profiles?pageSize=100',
-      { headers }
-    ),
-  ]);
-
-  let browsers: ChromeBrowserDevice[] = [];
-  let browsersError: string | null = null;
-  let profiles: ChromeManagedProfile[] = [];
-  let profilesError: string | null = null;
-  let needsReauth = false;
-
-  if (browsersOutcome.status === 'fulfilled') {
-    const res = browsersOutcome.value;
-    const data = (await res.json().catch(() => ({}))) as DirectoryBrowsersResponse;
-    if (!res.ok) {
-      if (res.status === 401) needsReauth = true;
-      browsersError = formatGoogleApiError(res.status, data.error?.message);
-    } else {
-      browsers = Array.isArray(data.browsers) ? data.browsers : [];
-    }
-  } else {
-    browsersError =
-      browsersOutcome.reason instanceof Error
-        ? browsersOutcome.reason.message
-        : 'Network error fetching enrolled Chrome browsers.';
+  if (!response.ok && response.status !== 401) {
+    return {
+      browsers: [],
+      profiles: [],
+      browsersError: `Backend proxy returned HTTP ${response.status}.`,
+      profilesError: null,
+      needsReauth: false,
+    };
   }
 
-  if (profilesOutcome.status === 'fulfilled') {
-    const res = profilesOutcome.value;
-    const data = (await res.json().catch(() => ({}))) as ChromeProfilesResponse;
-    if (!res.ok) {
-      if (res.status === 401) needsReauth = true;
-      profilesError = formatGoogleApiError(res.status, data.error?.message);
-    } else {
-      profiles = Array.isArray(data.chromeUserProfiles)
-        ? data.chromeUserProfiles
-        : Array.isArray(data.profiles)
-        ? data.profiles
-        : [];
-    }
-  } else {
-    profilesError =
-      profilesOutcome.reason instanceof Error
-        ? profilesOutcome.reason.message
-        : 'Network error fetching Chrome managed profiles.';
-  }
-
+  const payload = (await response.json()) as Partial<ChromeFleetFetchResult>;
   return {
-    browsers,
-    profiles,
-    browsersError,
-    profilesError,
-    needsReauth,
+    browsers: Array.isArray(payload.browsers) ? payload.browsers : [],
+    profiles: Array.isArray(payload.profiles) ? payload.profiles : [],
+    browsersError: payload.browsersError ?? null,
+    profilesError: payload.profilesError ?? null,
+    needsReauth: Boolean(payload.needsReauth || response.status === 401),
   };
+}
+
+export interface ChromeExtensionSetupInfo {
+  extensionId: string;
+  syncToken: string;
+  serverOrigin: string;
+  customUpdateUrl: string;
+  crxDownloadUrl: string;
+  zipDownloadUrl: string;
+}
+
+export interface ExtensionSyncedBrowser {
+  deviceId: string;
+  machineName: string;
+  osPlatform: string;
+  osVersion: string;
+  chromeVersion: string;
+  orgUnitPath: string;
+  signedInUsers: string;
+  policyCount: number;
+  extensionCount: number;
+  lastActivityIso: string;
+}
+
+export async function fetchChromeExtensionSetup(
+  firebaseIdToken: string,
+  serverOrigin: string
+): Promise<ChromeExtensionSetupInfo> {
+  const response = await fetch('/api/chrome-extension/setup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({ serverOrigin }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as Partial<ChromeExtensionSetupInfo> & {
+    error?: string;
+  };
+  if (!response.ok || !payload.extensionId || !payload.customUpdateUrl) {
+    throw new Error(payload.error || `Extension setup failed with HTTP ${response.status}.`);
+  }
+  return payload as ChromeExtensionSetupInfo;
+}
+
+export async function fetchExtensionSyncedFleet(
+  firebaseIdToken: string
+): Promise<ExtensionSyncedBrowser[]> {
+  const response = await fetch('/api/chrome-extension/fleet', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(payload.error || `Unable to fetch synced extension fleet (HTTP ${response.status}).`);
+  }
+  const payload = (await response.json()) as { browsers?: ExtensionSyncedBrowser[] };
+  return Array.isArray(payload.browsers) ? payload.browsers : [];
 }
 
 export function formatIsoDate(iso?: string): string {

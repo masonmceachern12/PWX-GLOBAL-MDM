@@ -18,6 +18,7 @@ import { handleFirestoreError, OperationType } from './lib/firebase';
 import { buildOwnerQuery, seedSampleFleet } from './services/mdmService';
 import type {
   AuditCommand,
+  ChromeBrowserRecord,
   CompliancePolicy,
   EnrollmentToken,
   ManagedApp,
@@ -52,6 +53,7 @@ export default function App() {
   const [apps, setApps] = useState<ManagedApp[]>([]);
   const [tokens, setTokens] = useState<EnrollmentToken[]>([]);
   const [commands, setCommands] = useState<AuditCommand[]>([]);
+  const [savedBrowsers, setSavedBrowsers] = useState<ChromeBrowserRecord[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
@@ -68,6 +70,7 @@ export default function App() {
       setApps([]);
       setTokens([]);
       setCommands([]);
+      setSavedBrowsers([]);
       setLoadingDevices(false);
       return;
     }
@@ -135,12 +138,25 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'auditCommands')
     );
 
+    const unsubBrowsers = onSnapshot(
+      buildOwnerQuery('chromeBrowsers', uid, 100),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ChromeBrowserRecord, 'id'>),
+        }));
+        setSavedBrowsers(sortByCreatedAtDesc(list));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'chromeBrowsers')
+    );
+
     return () => {
       unsubDevices();
       unsubPolicies();
       unsubApps();
       unsubTokens();
       unsubCommands();
+      unsubBrowsers();
     };
   }, [authReady, uid]);
 
@@ -417,7 +433,13 @@ export default function App() {
               onOpenEnrollment={() => setActiveTab('enrollment')}
             />
           )}
-          {activeTab === 'chrome' && <ChromeBrowsersView />}
+          {activeTab === 'chrome' && (
+            <ChromeBrowsersView
+              savedBrowsers={savedBrowsers}
+              ownerId={uid}
+              actorEmail={actorEmail}
+            />
+          )}
           {activeTab === 'policies' && (
             <PoliciesView
               policies={policies}

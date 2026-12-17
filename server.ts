@@ -1,0 +1,338 @@
+import 'dotenv/config';
+import express from 'express';
+import type { Request, Response } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'url';
+import {
+  buildExtensionCrx3,
+  buildExtensionZip,
+  buildUpdateManifestXml,
+  getExtensionIdentity,
+  listSyncedChromeBrowsers,
+  mintSyncToken,
+  recordSyncedChromeBrowser,
+  verifyFirebaseIdToken,
+  verifySyncToken,
+} from './server/chromeExtension';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function loadFirebaseProjectId(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return parsed.projectId || 'quaint-stronghold-lskhn';
+  } catch {
+    return 'quaint-stronghold-lskhn';
+  }
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+
+interface GoogleApiErrorBody {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
+}
+
+interface DirectoryBrowsersBody extends GoogleApiErrorBody {
+  browsers?: unknown[];
+}
+
+interface ChromeProfilesBody extends GoogleApiErrorBody {
+  chromeUserProfiles?: unknown[];
+  profiles?: unknown[];
+}
+
+function formatGoogleApiError(status: number, rawMessage?: string): string {
+  if (status === 401) {
+    return 'Your Google Admin session expired. Please reconnect with Google to refresh access.';
+  }
+  if (status === 403) {
+    return (
+      rawMessage ||
+      'Access denied. Make sure you are signed in with a Google Workspace Admin account that has Chrome Browser Cloud Management read permissions.'
+    );
+  }
+  return rawMessage || `Google Admin request failed with status ${status}.`;
+}
+
+function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
+  if (requestedOrigin && /^https?:\/\/[a-zA-Z0-9._:-]+$/.test(requestedOrigin.trim())) {
+    return requestedOrigin.trim().replace(/\/+$/, '');
+  }
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim()
+      ? forwardedProto.split(',')[0].trim()
+      : req.protocol || 'https';
+  const host = req.get('host') || 'localhost:3000';
+  return `${proto}://${host}`;
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '64kb' }));
+  const port = Number(process.env.PORT || 3000);
+
+  // =========================================================================
+  // Self-Hosted $0 Chrome Extension Distribution & Live Sync
+  // =========================================================================
+
+  app.post('/api/chrome-extension/setup', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+
+    try {
+      const idToken = authHeader.slice('Bearer '.length).trim();
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const { extensionId } = getExtensionIdentity();
+      const syncToken = mintSyncToken(uid);
+      const bodyOrigin =
+        req.body && typeof req.body.serverOrigin === 'string' ? req.body.serverOrigin : undefined;
+      const origin = resolveRequestOrigin(req, bodyOrigin);
+      const encodedToken = encodeURIComponent(syncToken);
+      const encodedOrigin = encodeURIComponent(origin);
+
+      res.json({
+        extensionId,
+        syncToken,
+        serverOrigin: origin,
+        customUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
+        crxDownloadUrl: `/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
+        zipDownloadUrl: `/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Firebase session.',
+      });
+    }
+  });
+
+  app.get('/api/chrome-extension/update.xml', (req: Request, res: Response) => {
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const ownerId = verifySyncToken(token);
+    if (!ownerId) {
+      res.status(403).type('text/plain').send('Invalid extension sync token.');
+      return;
+    }
+    const reqOrigin = typeof req.query.o === 'string' ? req.query.o : undefined;
+    const origin = resolveRequestOrigin(req, reqOrigin);
+    const { extensionId } = getExtensionIdentity();
+    const codebaseUrl = `${origin}/api/chrome-extension/pwx-agent.crx?t=${encodeURIComponent(token)}&o=${encodeURIComponent(origin)}`;
+    const xml = buildUpdateManifestXml(extensionId, codebaseUrl);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(xml);
+  });
+
+  app.get('/api/chrome-extension/pwx-agent.crx', (req: Request, res: Response) => {
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const ownerId = verifySyncToken(token);
+    if (!ownerId) {
+      res.status(403).type('text/plain').send('Invalid extension sync token.');
+      return;
+    }
+    const reqOrigin = typeof req.query.o === 'string' ? req.query.o : undefined;
+    const origin = resolveRequestOrigin(req, reqOrigin);
+    const crxBuffer = buildExtensionCrx3(origin, token);
+    res.setHeader('Content-Type', 'application/x-chrome-extension');
+    res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-fleet-agent.crx"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(crxBuffer);
+  });
+
+  app.get('/api/chrome-extension/pwx-agent.zip', (req: Request, res: Response) => {
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const ownerId = verifySyncToken(token);
+    if (!ownerId) {
+      res.status(403).type('text/plain').send('Invalid extension sync token.');
+      return;
+    }
+    const reqOrigin = typeof req.query.o === 'string' ? req.query.o : undefined;
+    const origin = resolveRequestOrigin(req, reqOrigin);
+    const zipBuffer = buildExtensionZip(origin, token);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-fleet-agent.zip"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(zipBuffer);
+  });
+
+  app.options('/api/chrome-extension/sync', (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.status(204).end();
+  });
+
+  app.post('/api/chrome-extension/sync', (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing extension sync token.' });
+      return;
+    }
+
+    const token = authHeader.slice('Bearer '.length).trim();
+    const ownerId = verifySyncToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid extension sync token.' });
+      return;
+    }
+
+    try {
+      const record = recordSyncedChromeBrowser(ownerId, req.body || {});
+      res.json({ ok: true, record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid browser telemetry payload.',
+      });
+    }
+  });
+
+  app.get('/api/chrome-extension/fleet', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+
+    try {
+      const idToken = authHeader.slice('Bearer '.length).trim();
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const browsers = listSyncedChromeBrowsers(uid);
+      res.json({ browsers });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Firebase session.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // Optional Google Admin API Proxy
+  // =========================================================================
+
+  app.get('/api/chrome-fleet', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        browsers: [],
+        profiles: [],
+        browsersError: 'Missing Google access token.',
+        profilesError: 'Missing Google access token.',
+        needsReauth: true,
+      });
+      return;
+    }
+
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token || token.length > 4096) {
+      res.status(401).json({
+        browsers: [],
+        profiles: [],
+        browsersError: 'Invalid Google access token.',
+        profilesError: 'Invalid Google access token.',
+        needsReauth: true,
+      });
+      return;
+    }
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+    };
+
+    const [browsersOutcome, profilesOutcome] = await Promise.allSettled([
+      fetch(
+        'https://admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromebrowsers?projection=FULL&maxResults=100',
+        { headers }
+      ),
+      fetch(
+        'https://chromemanagement.googleapis.com/v1/customers/my_customer/profiles?pageSize=100',
+        { headers }
+      ),
+    ]);
+
+    let browsers: unknown[] = [];
+    let browsersError: string | null = null;
+    let profiles: unknown[] = [];
+    let profilesError: string | null = null;
+    let needsReauth = false;
+
+    if (browsersOutcome.status === 'fulfilled') {
+      const upstream = browsersOutcome.value;
+      const data = (await upstream.json().catch(() => ({}))) as DirectoryBrowsersBody;
+      if (!upstream.ok) {
+        if (upstream.status === 401) needsReauth = true;
+        browsersError = formatGoogleApiError(upstream.status, data.error?.message);
+      } else {
+        browsers = Array.isArray(data.browsers) ? data.browsers : [];
+      }
+    } else {
+      browsersError =
+        browsersOutcome.reason instanceof Error
+          ? browsersOutcome.reason.message
+          : 'Unable to reach Admin SDK Chrome Browsers API.';
+    }
+
+    if (profilesOutcome.status === 'fulfilled') {
+      const upstream = profilesOutcome.value;
+      const data = (await upstream.json().catch(() => ({}))) as ChromeProfilesBody;
+      if (!upstream.ok) {
+        if (upstream.status === 401) needsReauth = true;
+        profilesError = formatGoogleApiError(upstream.status, data.error?.message);
+      } else {
+        profiles = Array.isArray(data.chromeUserProfiles)
+          ? data.chromeUserProfiles
+          : Array.isArray(data.profiles)
+          ? data.profiles
+          : [];
+      }
+    } else {
+      profilesError =
+        profilesOutcome.reason instanceof Error
+          ? profilesOutcome.reason.message
+          : 'Unable to reach Chrome Management Profiles API.';
+    }
+
+    res.json({
+      browsers,
+      profiles,
+      browsersError,
+      profilesError,
+      needsReauth,
+    });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`PWX Global MDM listening on http://0.0.0.0:${port}`);
+  });
+}
+
+void startServer();
+
