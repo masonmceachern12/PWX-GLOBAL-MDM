@@ -2,6 +2,8 @@ import React from 'react';
 import { ShieldCheck, Lock, Laptop, FileCheck2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
+import { GoogleSignInButton } from './GoogleSignInButton';
+
 export function SignInView() {
   const { signInWithGoogle, signingIn, authError } = useAuth();
 
@@ -22,42 +24,36 @@ export function SignInView() {
         </div>
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
           <span className="whitespace-nowrap shrink-0">Endpoint Inventory</span>
+          <span className="whitespace-nowrap shrink-0">Chrome Fleet</span>
           <span className="whitespace-nowrap shrink-0">Policy Baselines</span>
-          <span className="whitespace-nowrap shrink-0">App Distribution</span>
           <span className="whitespace-nowrap shrink-0">Audit Trail</span>
         </nav>
         <div className="shrink-0">
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            disabled={signingIn}
-            className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-          >
-            {signingIn ? 'Connecting...' : 'Sign in with Google'}
-          </button>
+          <GoogleSignInButton
+            label="Sign in with Google"
+            loading={signingIn}
+            onClick={() => void signInWithGoogle()}
+          />
         </div>
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-7 space-y-6">
           <h1 className="text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
-            PWX Global Device Management for macOS, iOS, Android, and Windows
+            PWX Global Device &amp; Chrome Browser Management
           </h1>
           <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-            Enroll corporate and BYOD endpoints, enforce encryption and passcode baselines, push
-            managed enterprise applications, and execute audited remote lock or wipe commands from one
-            console.
+            Enroll corporate and BYOD endpoints, inspect enrolled Chrome browsers and signed-in
+            Chrome user profiles from Google Admin, enforce security baselines, and dispatch audited
+            remote lock or wipe commands.
           </p>
 
           <div className="pt-2 flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={signInWithGoogle}
-              disabled={signingIn}
-              className="px-6 py-3 text-sm font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-            >
-              {signingIn ? 'Signing in...' : 'Sign in with Google to Launch Console'}
-            </button>
+            <GoogleSignInButton
+              label="Sign in with Google to Launch Console"
+              loading={signingIn}
+              onClick={() => void signInWithGoogle()}
+            />
           </div>
 
           {authError && (

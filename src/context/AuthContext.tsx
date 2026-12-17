@@ -1,22 +1,14 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  serverTimestamp,
-  setDoc,
-} from 'firebase/firestore';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   auth,
+  clearCachedGoogleAccessToken,
   db,
-  googleProvider,
+  getCachedGoogleAccessToken,
   handleFirestoreError,
   OperationType,
+  signInWithGoogleAndCacheToken,
 } from '../lib/firebase';
 import { MDM_LIMITS, type UserProfile } from '../types/mdm';
 
@@ -26,7 +18,9 @@ interface AuthContextValue {
   authReady: boolean;
   authError: string | null;
   signingIn: boolean;
-  signInWithGoogle: () => Promise<void>;
+  googleAccessToken: string | null;
+  signInWithGoogle: () => Promise<string | null>;
+  clearGoogleAccessToken: () => void;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -39,6 +33,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(
+    () => getCachedGoogleAccessToken()
+  );
 
   const ensureUserProfile = async (firebaseUser: User): Promise<UserProfile | null> => {
     const path = `users/${firebaseUser.uid}`;
@@ -49,10 +46,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return snap.data() as UserProfile;
       }
 
-      const safeDisplayName = (firebaseUser.displayName || firebaseUser.email || 'Fleet Admin')
-        .trim()
-        .slice(0, MDM_LIMITS.assigneeNameMax) || 'Fleet Admin';
-      const safeEmail = (firebaseUser.email || 'admin@fleetvault.local')
+      const safeDisplayName =
+        (firebaseUser.displayName || firebaseUser.email || 'Fleet Admin')
+          .trim()
+          .slice(0, MDM_LIMITS.assigneeNameMax) || 'Fleet Admin';
+      const safeEmail = (firebaseUser.email || 'admin@pwxglobal.com')
         .trim()
         .slice(0, MDM_LIMITS.emailMax);
 
@@ -77,11 +75,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       if (!firebaseUser) {
+        clearCachedGoogleAccessToken();
+        setGoogleAccessToken(null);
         setProfile(null);
         setAuthReady(true);
         return;
       }
 
+      setGoogleAccessToken(getCachedGoogleAccessToken());
       ensureUserProfile(firebaseUser)
         .then((loadedProfile) => {
           setProfile(loadedProfile);
@@ -96,23 +97,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, []);
 
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = async (): Promise<string | null> => {
     setAuthError(null);
     setSigningIn(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const { accessToken } = await signInWithGoogleAndCacheToken();
+      setGoogleAccessToken(accessToken);
+      return accessToken;
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Sign-in could not be completed.';
       if (!msg.includes('popup-closed-by-user')) {
         setAuthError(msg);
       }
+      return null;
     } finally {
       setSigningIn(false);
     }
   };
 
+  const clearGoogleAccessToken = () => {
+    clearCachedGoogleAccessToken();
+    setGoogleAccessToken(null);
+  };
+
   const signOutUser = async () => {
     setAuthError(null);
+    clearCachedGoogleAccessToken();
+    setGoogleAccessToken(null);
     await signOut(auth);
   };
 
@@ -130,7 +141,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         authError,
         signingIn,
+        googleAccessToken,
         signInWithGoogle,
+        clearGoogleAccessToken,
         signOutUser,
         refreshProfile,
       }}

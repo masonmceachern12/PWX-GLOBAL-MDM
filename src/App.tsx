@@ -11,6 +11,7 @@ import {
   Monitor,
   Smartphone,
   TabletSmartphone,
+  Globe,
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import { handleFirestoreError, OperationType } from './lib/firebase';
@@ -24,6 +25,7 @@ import type {
 } from './types/mdm';
 import { SignInView } from './components/SignInView';
 import { DevicesView } from './components/DevicesView';
+import { ChromeBrowsersView } from './components/ChromeBrowsersView';
 import { PoliciesView } from './components/PoliciesView';
 import { AppsView } from './components/AppsView';
 import { EnrollmentView } from './components/EnrollmentView';
@@ -31,7 +33,7 @@ import { AuditLogView } from './components/AuditLogView';
 import { DeviceInspectorDrawer } from './components/DeviceInspectorDrawer';
 import { EnrollDeviceModal } from './components/EnrollDeviceModal';
 
-type SectionTab = 'devices' | 'policies' | 'apps' | 'enrollment' | 'audit';
+type SectionTab = 'devices' | 'chrome' | 'policies' | 'apps' | 'enrollment' | 'audit';
 
 function sortByCreatedAtDesc<T extends { createdAt?: { toMillis: () => number } }>(
   items: T[]
@@ -186,12 +188,24 @@ export default function App() {
     return <SignInView />;
   }
 
-  const navItems: Array<{
+  const topNavItems: Array<{
+    id: SectionTab;
+    label: string;
+  }> = [
+    { id: 'devices', label: 'Devices' },
+    { id: 'chrome', label: 'Chrome' },
+    { id: 'policies', label: 'Policies' },
+    { id: 'apps', label: 'Applications' },
+    { id: 'audit', label: 'Audit Log' },
+  ];
+
+  const sidebarItems: Array<{
     id: SectionTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'devices', label: 'Devices', icon: Laptop },
+    { id: 'chrome', label: 'Chrome Browsers', icon: Globe },
     { id: 'policies', label: 'Policies', icon: ShieldCheck },
     { id: 'apps', label: 'Applications', icon: AppWindow },
     { id: 'enrollment', label: 'Enrollment', icon: KeyRound },
@@ -223,7 +237,7 @@ export default function App() {
         </button>
 
         <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Primary navigation">
-          {navItems.map((item) => {
+          {topNavItems.map((item) => {
             const active = activeTab === item.id;
             return (
               <button
@@ -261,7 +275,7 @@ export default function App() {
           <div className="space-y-6">
             <div className="space-y-1">
               <p className="px-2.5 text-xs font-semibold text-slate-400">Console Views</p>
-              {navItems.map((item) => {
+              {sidebarItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -279,17 +293,19 @@ export default function App() {
                       <Icon className={`w-4 h-4 ${active ? 'text-green-800' : 'text-slate-400'}`} />
                       <span>{item.label}</span>
                     </span>
-                    <span className="font-mono text-xs text-slate-400 tabular-nums">
-                      {item.id === 'devices'
-                        ? devices.length
-                        : item.id === 'policies'
-                        ? policies.length
-                        : item.id === 'apps'
-                        ? apps.length
-                        : item.id === 'enrollment'
-                        ? tokens.length
-                        : commands.length}
-                    </span>
+                    {item.id !== 'chrome' && (
+                      <span className="font-mono text-xs text-slate-400 tabular-nums">
+                        {item.id === 'devices'
+                          ? devices.length
+                          : item.id === 'policies'
+                          ? policies.length
+                          : item.id === 'apps'
+                          ? apps.length
+                          : item.id === 'enrollment'
+                          ? tokens.length
+                          : commands.length}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -398,8 +414,10 @@ export default function App() {
               onSeedSampleFleet={handleSeedSampleFleet}
               onSelectDevice={(d) => setSelectedDeviceId(d.id)}
               onOpenEnrollModal={() => setEnrollOpen(true)}
+              onOpenEnrollment={() => setActiveTab('enrollment')}
             />
           )}
+          {activeTab === 'chrome' && <ChromeBrowsersView />}
           {activeTab === 'policies' && (
             <PoliciesView
               policies={policies}

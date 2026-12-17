@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,8 +7,44 @@ const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+export const CHROME_ADMIN_SCOPES = [
+  'https://www.googleapis.com/auth/admin.directory.device.chromebrowsers.readonly',
+  'https://www.googleapis.com/auth/chrome.management.profiles.readonly',
+] as const;
+
 export const googleProvider = new GoogleAuthProvider();
+CHROME_ADMIN_SCOPES.forEach((scope) => {
+  googleProvider.addScope(scope);
+});
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// In-memory only OAuth access token cache (never stored in localStorage/sessionStorage)
+let cachedGoogleAccessToken: string | null = null;
+
+export function getCachedGoogleAccessToken(): string | null {
+  return cachedGoogleAccessToken;
+}
+
+export function setCachedGoogleAccessToken(token: string | null): void {
+  cachedGoogleAccessToken = token;
+}
+
+export function clearCachedGoogleAccessToken(): void {
+  cachedGoogleAccessToken = null;
+}
+
+export async function signInWithGoogleAndCacheToken() {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    cachedGoogleAccessToken = credential.accessToken;
+  }
+  return {
+    user: result.user,
+    accessToken: cachedGoogleAccessToken,
+  };
+}
 
 export enum OperationType {
   CREATE = 'create',

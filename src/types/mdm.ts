@@ -163,3 +163,64 @@ export interface AuditCommand {
   notes: string;
   createdAt?: Timestamp;
 }
+
+export interface ChromeBrowserRecentUser {
+  email?: string;
+  type?: string;
+}
+
+export interface ChromeBrowserInstanceProfile {
+  id?: string;
+  name?: string;
+  lastPolicyFetchTime?: string;
+  lastStatusReportTime?: string;
+}
+
+export interface ChromeBrowserInstance {
+  browserVersion?: string;
+  channel?: string;
+  executablePath?: string;
+  lastStatusReportTime?: string;
+  profiles?: ChromeBrowserInstanceProfile[];
+}
+
+export interface ChromeBrowserDevice {
+  deviceId: string;
+  virtualDeviceId?: string;
+  machineName?: string;
+  osPlatform?: string;
+  osVersion?: string;
+  browserVersions?: string[];
+  browsers?: ChromeBrowserInstance[];
+  orgUnitPath?: string;
+  lastActivityTime?: string;
+  lastRegistrationTime?: string;
+  policyCount?: number;
+  extensionCount?: number;
+  recentUsers?: ChromeBrowserRecentUser[];
+}
+
+export interface ChromeManagedProfile {
+  name: string;
+  profilePermanentId?: string;
+  profileId?: string;
+  displayName?: string;
+  chromeSignedInUserEmail?: string;
+  profileType?: string;
+  affiliated?: boolean;
+  lastSyncTime?: string;
+  lastActivityTime?: string;
+  lastPolicySyncTime?: string;
+  lastStatusReportTime?: string;
+  osInfo?: {
+    osName?: string;
+    osVersion?: string;
+    deviceModel?: string;
+  };
+  browserInfo?: {
+    browserVersion?: string;
+    channel?: string;
+    executablePath?: string;
+  };
+}
+

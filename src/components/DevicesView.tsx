@@ -21,6 +21,7 @@ interface DevicesViewProps {
   onSeedSampleFleet: () => Promise<void>;
   onSelectDevice: (device: ManagedDevice) => void;
   onOpenEnrollModal: () => void;
+  onOpenEnrollment?: () => void;
 }
 
 const PLATFORM_FILTERS: Array<'All' | DevicePlatform> = [
@@ -60,6 +61,7 @@ export function DevicesView({
   onSeedSampleFleet,
   onSelectDevice,
   onOpenEnrollModal,
+  onOpenEnrollment,
 }: DevicesViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'All' | DevicePlatform>('All');
@@ -105,17 +107,28 @@ export function DevicesView({
             Monitor device encryption, OS patch baselines, and dispatch remote MDM actions.
           </p>
         </div>
-        {!hasSeededBefore && devices.length === 0 && !loading && (
-          <button
-            type="button"
-            onClick={onSeedSampleFleet}
-            disabled={seeding}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>{seeding ? 'Loading Sample Fleet...' : 'Load Sample Fleet'}</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onOpenEnrollment && (
+            <button
+              type="button"
+              onClick={onOpenEnrollment}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              Enrollment Tokens
+            </button>
+          )}
+          {!hasSeededBefore && devices.length === 0 && !loading && (
+            <button
+              type="button"
+              onClick={onSeedSampleFleet}
+              disabled={seeding}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>{seeding ? 'Loading Sample Fleet...' : 'Load Sample Fleet'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Single-Elevation 4-Column Metric Strip */}
