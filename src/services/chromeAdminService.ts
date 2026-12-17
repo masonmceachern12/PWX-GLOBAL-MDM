@@ -1,3 +1,4 @@
+import { buildClientSideExtensionAssets } from '../lib/extensionBuilder';
 import type { ChromeBrowserDevice, ChromeManagedProfile } from '../types/mdm';
 
 export interface ChromeFleetFetchResult {
@@ -37,12 +38,14 @@ export async function fetchChromeFleet(accessToken: string): Promise<ChromeFleet
 }
 
 export interface ChromeExtensionSetupInfo {
+  mode: 'server' | 'static';
   extensionId: string;
   syncToken: string;
   serverOrigin: string;
   customUpdateUrl: string;
   crxDownloadUrl: string;
   zipDownloadUrl: string;
+  updateXmlContent?: string;
 }
 
 export interface ExtensionSyncedBrowser {
@@ -68,37 +71,56 @@ export async function fetchChromeExtensionSetup(
   const isSameOrigin =
     typeof window !== 'undefined' && cleanOrigin === window.location.origin;
 
-  let response = await fetch(sameOriginUrl, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${firebaseIdToken}`,
-    },
-  });
-
-  let contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json') && !isSameOrigin && cleanOrigin) {
-    response = await fetch(`${cleanOrigin}/api/chrome-extension/setup?${query}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${firebaseIdToken}`,
-      },
-    });
-    contentType = response.headers.get('content-type') || '';
-  }
-
-  if (!contentType.includes('application/json')) {
-    throw new Error(
-      'This preview URL is serving static files without the Node backend. Open the live server URL or deploy the full-stack server.'
-    );
-  }
-
-  const payload = (await response.json().catch(() => ({}))) as Partial<ChromeExtensionSetupInfo> & {
-    error?: string;
+  const tryBackend = async (url: string): Promise<ChromeExtensionSetupInfo | null> => {
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json') || !response.ok) {
+        return null;
+      }
+      const payload = (await response.json().catch(() => ({}))) as Partial<ChromeExtensionSetupInfo>;
+      if (!payload.extensionId || !payload.customUpdateUrl) {
+        return null;
+      }
+      return {
+        mode: 'server',
+        extensionId: payload.extensionId,
+        syncToken: payload.syncToken || '',
+        serverOrigin: payload.serverOrigin || cleanOrigin,
+        customUpdateUrl: payload.customUpdateUrl,
+        crxDownloadUrl: payload.crxDownloadUrl || '',
+        zipDownloadUrl: payload.zipDownloadUrl || '',
+      };
+    } catch {
+      return null;
+    }
   };
-  if (!response.ok || !payload.extensionId || !payload.customUpdateUrl) {
-    throw new Error(payload.error || `Extension setup failed with HTTP ${response.status}.`);
+
+  const localSetup = await tryBackend(sameOriginUrl);
+  if (localSetup) return localSetup;
+
+  if (!isSameOrigin && cleanOrigin) {
+    const remoteSetup = await tryBackend(`${cleanOrigin}/api/chrome-extension/setup?${query}`);
+    if (remoteSetup) return remoteSetup;
   }
-  return payload as ChromeExtensionSetupInfo;
+
+  // Static hosting fallback: build .zip, signed .crx, and update.xml 100% client-side
+  const localAssets = await buildClientSideExtensionAssets(cleanOrigin);
+  return {
+    mode: 'static',
+    extensionId: localAssets.extensionId,
+    syncToken: '',
+    serverOrigin: cleanOrigin,
+    customUpdateUrl: localAssets.customUpdateUrl,
+    crxDownloadUrl: localAssets.crxBlobUrl,
+    zipDownloadUrl: localAssets.zipBlobUrl,
+    updateXmlContent: localAssets.updateXmlContent,
+  };
 }
 
 export async function fetchExtensionSyncedFleet(

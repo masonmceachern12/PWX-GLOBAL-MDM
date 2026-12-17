@@ -162,11 +162,23 @@ export function ChromeBrowsersView({
 
   const refreshExtensionFleetOnly = useCallback(async () => {
     if (!user) return;
+    if (typeof window !== 'undefined') {
+      window.postMessage(
+        { source: 'pwx-mdm-web', type: 'PWX_REQUEST_TELEMETRY' },
+        window.location.origin
+      );
+    }
     setSyncingExtension(true);
     try {
       const idToken = await user.getIdToken();
       const synced = await fetchExtensionSyncedFleet(idToken, extensionOrigin);
-      setExtensionFleet(synced);
+      setExtensionFleet((prev) => {
+        const merged = new Map<string, ExtensionSyncedBrowser>();
+        for (const item of [...prev, ...synced]) {
+          merged.set(item.deviceId, item);
+        }
+        return Array.from(merged.values());
+      });
       if (synced.length > 0) {
         await upsertSyncedChromeBrowsers(ownerId, synced, savedBrowsersRef.current);
       }
@@ -180,6 +192,41 @@ export function ChromeBrowsersView({
   useEffect(() => {
     void loadExtensionSetupAndFleet();
   }, [loadExtensionSetupAndFleet]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user) return;
+    const handleBridgeMessage = (event: MessageEvent) => {
+      if (event.source !== window) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        payload?: ExtensionSyncedBrowser;
+      } | null;
+      if (
+        !data ||
+        data.source !== 'pwx-fleet-agent' ||
+        data.type !== 'PWX_BROWSER_TELEMETRY' ||
+        !data.payload?.deviceId
+      ) {
+        return;
+      }
+      const incoming = data.payload;
+      setExtensionFleet((prev) => {
+        const map = new Map<string, ExtensionSyncedBrowser>();
+        for (const item of prev) map.set(item.deviceId, item);
+        map.set(incoming.deviceId, incoming);
+        return Array.from(map.values());
+      });
+      void upsertSyncedChromeBrowsers(ownerId, [incoming], savedBrowsersRef.current);
+    };
+
+    window.addEventListener('message', handleBridgeMessage);
+    window.postMessage(
+      { source: 'pwx-mdm-web', type: 'PWX_REQUEST_TELEMETRY' },
+      window.location.origin
+    );
+    return () => window.removeEventListener('message', handleBridgeMessage);
+  }, [user, ownerId]);
 
   useEffect(() => {
     if (!user) return;
@@ -558,6 +605,7 @@ export function ChromeBrowsersView({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <a
                 href={extensionSetup.zipDownloadUrl}
+                download="pwx-global-fleet-agent.zip"
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -565,14 +613,31 @@ export function ChromeBrowsersView({
               </a>
               <a
                 href={extensionSetup.crxDownloadUrl}
+                download="pwx-global-fleet-agent.crx"
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download Signed .crx</span>
               </a>
+              {extensionSetup.updateXmlContent && (
+                <a
+                  href={`data:application/xml;charset=utf-8,${encodeURIComponent(extensionSetup.updateXmlContent)}`}
+                  download="update.xml"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>update.xml</span>
+                </a>
+              )}
             </div>
           )}
         </div>
+
+        {extensionSetup?.mode === 'static' && (
+          <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+            Static hosting mode active: browsers running the extension sync directly to Firestore whenever this portal is open. To enable 5-minute background fleet heartbeats and dynamic <span className="font-mono">/api/chrome-extension/update.xml</span>, run the included Node backend (<span className="font-mono">npm run start</span>) at <span className="font-mono">{extensionSetup.serverOrigin}</span> or host the downloaded <span className="font-mono">.crx</span> + <span className="font-mono">update.xml</span> under <span className="font-mono">/chrome-extension/</span>.
+          </div>
+        )}
 
         {setupError && (
           <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-800" role="alert">

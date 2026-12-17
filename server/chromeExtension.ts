@@ -242,6 +242,13 @@ export async function verifyFirebaseIdToken(
 
 function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<string, Buffer> {
   const cleanOrigin = apiOrigin.replace(/\/+$/, '');
+  const hostPerms = Array.from(
+    new Set([
+      `${cleanOrigin}/*`,
+      'https://cloud.pwxglobal.co.uk/*',
+      'https://*.run.app/*',
+    ])
+  );
   const manifest = {
     manifest_version: 3,
     name: 'PWX Global Fleet Agent',
@@ -249,10 +256,21 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
     description:
       'Reports enrolled Chrome browser metadata and signed-in profile info to PWX Global MDM.',
     permissions: ['identity', 'identity.email', 'alarms', 'storage', 'management'],
-    host_permissions: [`${cleanOrigin}/*`],
+    host_permissions: hostPerms,
     background: {
       service_worker: 'background.js',
     },
+    content_scripts: [
+      {
+        matches: [
+          'https://cloud.pwxglobal.co.uk/*',
+          'https://*.run.app/*',
+          'http://localhost:*/*',
+        ],
+        js: ['bridge.js'],
+        run_at: 'document_idle',
+      },
+    ],
   };
 
   const config = {
@@ -328,40 +346,55 @@ async function getExtensionCount() {
   }
 }
 
+async function collectTelemetry() {
+  const [deviceId, profile, extCount] = await Promise.all([
+    getOrCreateDeviceId(),
+    getSignedInProfile(),
+    getExtensionCount(),
+  ]);
+  const env = detectEnvironment();
+  const machinePrefix = env.osPlatform.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'CHROME';
+  const machineName = machinePrefix + '-' + deviceId.slice(-6).toUpperCase();
+
+  return {
+    deviceId,
+    machineName,
+    osPlatform: env.osPlatform,
+    osVersion: env.osVersion,
+    chromeVersion: env.chromeVersion,
+    signedInUsers: profile.email || '',
+    extensionCount: extCount,
+    policyCount: 0,
+    orgUnitPath: '/',
+    lastActivityIso: new Date().toISOString(),
+  };
+}
+
 async function sendHeartbeat() {
   try {
-    const [cfg, deviceId, profile, extCount] = await Promise.all([
-      loadConfig(),
-      getOrCreateDeviceId(),
-      getSignedInProfile(),
-      getExtensionCount(),
-    ]);
-    const env = detectEnvironment();
-    const machinePrefix = env.osPlatform.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'CHROME';
-    const machineName = machinePrefix + '-' + deviceId.slice(-6).toUpperCase();
-
+    const [cfg, telemetry] = await Promise.all([loadConfig(), collectTelemetry()]);
     await fetch(cfg.apiBase + '/api/chrome-extension/sync', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + cfg.syncToken,
       },
-      body: JSON.stringify({
-        deviceId,
-        machineName,
-        osPlatform: env.osPlatform,
-        osVersion: env.osVersion,
-        chromeVersion: env.chromeVersion,
-        signedInUsers: profile.email || '',
-        extensionCount: extCount,
-        policyCount: 0,
-        orgUnitPath: '/',
-      }),
+      body: JSON.stringify(telemetry),
     });
   } catch (err) {
     console.warn('PWX Global Fleet sync deferred:', err);
   }
 }
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message && message.type === 'PWX_COLLECT_TELEMETRY') {
+    collectTelemetry()
+      .then((telemetry) => sendResponse({ ok: true, telemetry }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  return false;
+});
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 5 });
@@ -380,10 +413,41 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 `.trimStart();
 
+  const bridgeJs = `
+function pushTelemetry() {
+  try {
+    chrome.runtime.sendMessage({ type: 'PWX_COLLECT_TELEMETRY' }, (resp) => {
+      if (chrome.runtime.lastError || !resp || !resp.ok || !resp.telemetry) return;
+      window.postMessage(
+        {
+          source: 'pwx-fleet-agent',
+          type: 'PWX_BROWSER_TELEMETRY',
+          payload: resp.telemetry,
+        },
+        window.location.origin
+      );
+    });
+  } catch {
+    // Ignore context invalidation
+  }
+}
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window) return;
+  const data = event.data;
+  if (data && data.source === 'pwx-mdm-web' && data.type === 'PWX_REQUEST_TELEMETRY') {
+    pushTelemetry();
+  }
+});
+
+pushTelemetry();
+`.trimStart();
+
   return {
     'manifest.json': Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
     'config.json': Buffer.from(JSON.stringify(config, null, 2), 'utf8'),
     'background.js': Buffer.from(backgroundJs, 'utf8'),
+    'bridge.js': Buffer.from(bridgeJs, 'utf8'),
   };
 }
 
