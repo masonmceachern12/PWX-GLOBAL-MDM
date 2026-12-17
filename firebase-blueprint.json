@@ -1,0 +1,475 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated MDM administrator workspace profile and onboarding state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["fleet_admin"]
+        },
+        "seededSampleFleet": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "seededSampleFleet", "createdAt", "updatedAt"]
+    },
+    "ManagedDevice": {
+      "title": "ManagedDevice",
+      "description": "Enrolled corporate or BYOD endpoint managed by FleetVault MDM.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["macOS", "iOS", "Android", "Windows"]
+        },
+        "osVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "osBuild": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "serialNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9\\-]+$"
+        },
+        "assigneeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "assigneeEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ownership": {
+          "type": "string",
+          "enum": ["Corporate", "BYOD"]
+        },
+        "complianceStatus": {
+          "type": "string",
+          "enum": ["Compliant", "Outdated OS", "Non-Compliant", "Locked", "Wiped"]
+        },
+        "lockState": {
+          "type": "string",
+          "enum": ["Unlocked", "Locked", "Lost Mode"]
+        },
+        "diskEncrypted": {
+          "type": "boolean"
+        },
+        "passcodeCompliant": {
+          "type": "boolean"
+        },
+        "activationLockEnabled": {
+          "type": "boolean"
+        },
+        "storageUsedPct": {
+          "type": "number"
+        },
+        "batteryPct": {
+          "type": "number"
+        },
+        "ipAddress": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45
+        },
+        "lastCheckIn": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "model",
+        "platform",
+        "osVersion",
+        "osBuild",
+        "serialNumber",
+        "assigneeName",
+        "assigneeEmail",
+        "department",
+        "ownership",
+        "complianceStatus",
+        "lockState",
+        "diskEncrypted",
+        "passcodeCompliant",
+        "activationLockEnabled",
+        "storageUsedPct",
+        "batteryPct",
+        "ipAddress",
+        "lastCheckIn",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompliancePolicy": {
+      "title": "CompliancePolicy",
+      "description": "Configuration and security compliance baseline applied across target OS platforms.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Encryption", "OS Baseline", "Passcode", "Network & VPN", "Restrictions"]
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["All", "macOS", "iOS", "Android", "Windows"]
+        },
+        "enforcement": {
+          "type": "string",
+          "enum": ["Flag Non-Compliant", "Notify User", "Auto-Quarantine"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "ruleKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "ruleValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "platform",
+        "enforcement",
+        "description",
+        "ruleKey",
+        "ruleValue",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ManagedApp": {
+      "title": "ManagedApp",
+      "description": "Enterprise application package distributed via MDM VPP or managed store.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bundleId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["macOS", "iOS", "Android", "Windows"]
+        },
+        "assignment": {
+          "type": "string",
+          "enum": ["Required", "Available", "Blocked"]
+        },
+        "totalLicenses": {
+          "type": "number"
+        },
+        "installedCount": {
+          "type": "number"
+        },
+        "autoUpdate": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "bundleId",
+        "version",
+        "platform",
+        "assignment",
+        "totalLicenses",
+        "installedCount",
+        "autoUpdate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EnrollmentToken": {
+      "title": "EnrollmentToken",
+      "description": "Zero-touch or user-approved device enrollment token for onboarding new endpoints.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["macOS", "iOS", "Android", "Windows"]
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "enrollmentType": {
+          "type": "string",
+          "enum": ["Zero-Touch ADE", "Android Enterprise", "Windows Autopilot", "User-Approved BYOD"]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Revoked", "Expired"]
+        },
+        "usedCount": {
+          "type": "number"
+        },
+        "maxUses": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "platform",
+        "department",
+        "enrollmentType",
+        "code",
+        "status",
+        "usedCount",
+        "maxUses",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditCommand": {
+      "title": "AuditCommand",
+      "description": "Immutable MDM remote command and audit log record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "Enroll",
+            "Sync",
+            "Lock",
+            "Unlock",
+            "Lost Mode",
+            "Clear Lost Mode",
+            "OS Update",
+            "Remote Wipe",
+            "Retire",
+            "Policy Update",
+            "App Push",
+            "Token Issued"
+          ]
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Completed", "Dispatched", "Failed"]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "deviceName",
+        "action",
+        "targetLabel",
+        "actorEmail",
+        "status",
+        "notes",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated administrator profile and workspace settings."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ManagedDevice" },
+      "description": "Enrolled corporate and BYOD devices managed by the tenant owner."
+    },
+    "/policies/{policyId}": {
+      "schema": { "$ref": "#/entities/CompliancePolicy" },
+      "description": "Security and configuration compliance policies."
+    },
+    "/managedApps/{appId}": {
+      "schema": { "$ref": "#/entities/ManagedApp" },
+      "description": "Enterprise managed application packages and license counts."
+    },
+    "/enrollmentTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/EnrollmentToken" },
+      "description": "Zero-touch and BYOD device enrollment tokens."
+    },
+    "/auditCommands/{commandId}": {
+      "schema": { "$ref": "#/entities/AuditCommand" },
+      "description": "Chronological MDM remote command and audit trail."
+    }
+  }
+}

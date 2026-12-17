@@ -1,0 +1,357 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'powerxeditsbusines@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isResourceOwner() {
+      return isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'seededSampleFleet', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'seededSampleFleet', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role is string && data.role == 'fleet_admin'
+        && data.seededSampleFleet is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManagedDevice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'model', 'platform', 'osVersion', 'osBuild',
+          'serialNumber', 'assigneeName', 'assigneeEmail', 'department',
+          'ownership', 'complianceStatus', 'lockState', 'diskEncrypted',
+          'passcodeCompliant', 'activationLockEnabled', 'storageUsedPct',
+          'batteryPct', 'ipAddress', 'lastCheckIn', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'model', 'platform', 'osVersion', 'osBuild',
+          'serialNumber', 'assigneeName', 'assigneeEmail', 'department',
+          'ownership', 'complianceStatus', 'lockState', 'diskEncrypted',
+          'passcodeCompliant', 'activationLockEnabled', 'storageUsedPct',
+          'batteryPct', 'ipAddress', 'lastCheckIn', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 80
+        && data.platform is string && data.platform in ['macOS', 'iOS', 'Android', 'Windows']
+        && data.osVersion is string && data.osVersion.size() >= 1 && data.osVersion.size() <= 32
+        && data.osBuild is string && data.osBuild.size() >= 1 && data.osBuild.size() <= 32
+        && data.serialNumber is string && data.serialNumber.size() >= 4 && data.serialNumber.size() <= 32 && data.serialNumber.matches('^[A-Za-z0-9\\-]+$')
+        && data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80
+        && data.assigneeEmail is string && data.assigneeEmail.size() >= 3 && data.assigneeEmail.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.ownership is string && data.ownership in ['Corporate', 'BYOD']
+        && data.complianceStatus is string && data.complianceStatus in ['Compliant', 'Outdated OS', 'Non-Compliant', 'Locked', 'Wiped']
+        && data.lockState is string && data.lockState in ['Unlocked', 'Locked', 'Lost Mode']
+        && data.diskEncrypted is bool
+        && data.passcodeCompliant is bool
+        && data.activationLockEnabled is bool
+        && (data.storageUsedPct is int || data.storageUsedPct is float) && data.storageUsedPct >= 0 && data.storageUsedPct <= 100
+        && (data.batteryPct is int || data.batteryPct is float) && data.batteryPct >= 0 && data.batteryPct <= 100
+        && data.ipAddress is string && data.ipAddress.size() <= 45
+        && data.lastCheckIn is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompliancePolicy(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'category', 'platform', 'enforcement',
+          'description', 'ruleKey', 'ruleValue', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'platform', 'enforcement',
+          'description', 'ruleKey', 'ruleValue', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.category is string && data.category in ['Encryption', 'OS Baseline', 'Passcode', 'Network & VPN', 'Restrictions']
+        && data.platform is string && data.platform in ['All', 'macOS', 'iOS', 'Android', 'Windows']
+        && data.enforcement is string && data.enforcement in ['Flag Non-Compliant', 'Notify User', 'Auto-Quarantine']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+        && data.ruleKey is string && data.ruleKey.size() >= 1 && data.ruleKey.size() <= 48
+        && data.ruleValue is string && data.ruleValue.size() >= 1 && data.ruleValue.size() <= 64
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManagedApp(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'bundleId', 'version', 'platform',
+          'assignment', 'totalLicenses', 'installedCount', 'autoUpdate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'bundleId', 'version', 'platform',
+          'assignment', 'totalLicenses', 'installedCount', 'autoUpdate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.bundleId is string && data.bundleId.size() >= 2 && data.bundleId.size() <= 100
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.platform is string && data.platform in ['macOS', 'iOS', 'Android', 'Windows']
+        && data.assignment is string && data.assignment in ['Required', 'Available', 'Blocked']
+        && data.totalLicenses is int && data.totalLicenses >= 1 && data.totalLicenses <= 100000
+        && data.installedCount is int && data.installedCount >= 0 && data.installedCount <= data.totalLicenses
+        && data.autoUpdate is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEnrollmentToken(data) {
+      return data.keys().hasAll([
+          'ownerId', 'label', 'platform', 'department', 'enrollmentType',
+          'code', 'status', 'usedCount', 'maxUses', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'label', 'platform', 'department', 'enrollmentType',
+          'code', 'status', 'usedCount', 'maxUses', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 80
+        && data.platform is string && data.platform in ['macOS', 'iOS', 'Android', 'Windows']
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
+        && data.enrollmentType is string && data.enrollmentType in ['Zero-Touch ADE', 'Android Enterprise', 'Windows Autopilot', 'User-Approved BYOD']
+        && data.code is string && data.code.size() >= 8 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9\\-]+$')
+        && data.status is string && data.status in ['Active', 'Revoked', 'Expired']
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.maxUses
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditCommand(data) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'deviceName', 'action', 'targetLabel',
+          'actorEmail', 'status', 'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'deviceName', 'action', 'targetLabel',
+          'actorEmail', 'status', 'notes', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.deviceId is string && data.deviceId.size() <= 128
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80
+        && data.action is string && data.action in [
+          'Enroll', 'Sync', 'Lock', 'Unlock', 'Lost Mode', 'Clear Lost Mode',
+          'OS Update', 'Remote Wipe', 'Retire', 'Policy Update', 'App Push', 'Token Issued'
+        ]
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 120
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120
+        && data.status is string && data.status in ['Completed', 'Dispatched', 'Failed']
+        && data.notes is string && data.notes.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Admin registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+    }
+
+    // User Profiles (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'seededSampleFleet', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Managed Devices
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(deviceId)
+        && isValidManagedDevice(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(deviceId)
+        && isValidManagedDevice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().serialNumber == existing().serialNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isResourceOwner()
+            && existing().complianceStatus != 'Wiped'
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastCheckIn', 'batteryPct', 'storageUsedPct', 'ipAddress', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['lockState', 'complianceStatus', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['osVersion', 'osBuild', 'complianceStatus', 'lastCheckIn', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assigneeName', 'assigneeEmail', 'department', 'ownership', 'diskEncrypted', 'passcodeCompliant', 'activationLockEnabled', 'complianceStatus', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isValidId(deviceId) && (isResourceOwner() || isAdmin());
+    }
+
+    // Compliance Policies
+    match /policies/{policyId} {
+      allow get: if isValidId(policyId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(policyId)
+        && isValidCompliancePolicy(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(policyId)
+        && isValidCompliancePolicy(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isResourceOwner() && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'platform', 'enforcement', 'description', 'ruleKey', 'ruleValue', 'enabled', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isValidId(policyId) && (isResourceOwner() || isAdmin());
+    }
+
+    // Managed Applications
+    match /managedApps/{appId} {
+      allow get: if isValidId(appId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(appId)
+        && isValidManagedApp(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appId)
+        && isValidManagedApp(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().bundleId == existing().bundleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isResourceOwner() && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['assignment', 'installedCount', 'autoUpdate', 'version', 'totalLicenses', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isValidId(appId) && (isResourceOwner() || isAdmin());
+    }
+
+    // Enrollment Tokens
+    match /enrollmentTokens/{tokenId} {
+      allow get: if isValidId(tokenId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(tokenId)
+        && isValidEnrollmentToken(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tokenId)
+        && isValidEnrollmentToken(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isResourceOwner()
+            && existing().status != 'Revoked'
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isValidId(tokenId) && (isResourceOwner() || isAdmin());
+    }
+
+    // Audit Commands (Append-only immutable audit log)
+    match /auditCommands/{commandId} {
+      allow get: if isValidId(commandId) && (isResourceOwner() || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(commandId)
+        && isValidAuditCommand(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
