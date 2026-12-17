@@ -14,7 +14,7 @@ import {
   recordSyncedChromeBrowser,
   verifyFirebaseIdToken,
   verifySyncToken,
-} from './server/chromeExtension';
+} from './server/chromeExtension.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,7 +84,18 @@ async function startServer() {
   // Self-Hosted $0 Chrome Extension Distribution & Live Sync
   // =========================================================================
 
-  app.post('/api/chrome-extension/setup', async (req: Request, res: Response) => {
+  app.use('/api/chrome-extension', (req: Request, res: Response, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  const handleExtensionSetup = async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       res.status(401).json({ error: 'Missing Firebase authentication token.' });
@@ -96,9 +107,13 @@ async function startServer() {
       const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
       const { extensionId } = getExtensionIdentity();
       const syncToken = mintSyncToken(uid);
-      const bodyOrigin =
-        req.body && typeof req.body.serverOrigin === 'string' ? req.body.serverOrigin : undefined;
-      const origin = resolveRequestOrigin(req, bodyOrigin);
+      const rawOrigin =
+        req.body && typeof req.body.serverOrigin === 'string'
+          ? req.body.serverOrigin
+          : typeof req.query.o === 'string'
+          ? req.query.o
+          : undefined;
+      const origin = resolveRequestOrigin(req, rawOrigin);
       const encodedToken = encodeURIComponent(syncToken);
       const encodedOrigin = encodeURIComponent(origin);
 
@@ -107,15 +122,18 @@ async function startServer() {
         syncToken,
         serverOrigin: origin,
         customUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
-        crxDownloadUrl: `/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
-        zipDownloadUrl: `/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
+        crxDownloadUrl: `${origin}/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
+        zipDownloadUrl: `${origin}/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
       });
     } catch (err) {
       res.status(401).json({
         error: err instanceof Error ? err.message : 'Unable to verify Firebase session.',
       });
     }
-  });
+  };
+
+  app.post('/api/chrome-extension/setup', handleExtensionSetup);
+  app.get('/api/chrome-extension/setup', handleExtensionSetup);
 
   app.get('/api/chrome-extension/update.xml', (req: Request, res: Response) => {
     const token = typeof req.query.t === 'string' ? req.query.t : '';

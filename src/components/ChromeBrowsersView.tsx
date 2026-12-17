@@ -144,7 +144,7 @@ export function ChromeBrowsersView({
         const targetOrigin = (originOverride || extensionOrigin || window.location.origin).trim();
         const [setupInfo, synced] = await Promise.all([
           fetchChromeExtensionSetup(idToken, targetOrigin),
-          fetchExtensionSyncedFleet(idToken),
+          fetchExtensionSyncedFleet(idToken, targetOrigin),
         ]);
         setExtensionSetup(setupInfo);
         setExtensionFleet(synced);
@@ -167,7 +167,7 @@ export function ChromeBrowsersView({
     setSyncingExtension(true);
     try {
       const idToken = await user.getIdToken();
-      const synced = await fetchExtensionSyncedFleet(idToken);
+      const synced = await fetchExtensionSyncedFleet(idToken, extensionOrigin);
       setExtensionFleet(synced);
       if (synced.length > 0) {
         await upsertSyncedChromeBrowsers(ownerId, synced, savedBrowsersRef.current);
@@ -177,7 +177,7 @@ export function ChromeBrowsersView({
     } finally {
       setSyncingExtension(false);
     }
-  }, [user, ownerId]);
+  }, [user, ownerId, extensionOrigin]);
 
   useEffect(() => {
     void loadExtensionSetupAndFleet();
@@ -577,9 +577,18 @@ export function ChromeBrowsersView({
         </div>
 
         {setupError && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2 text-xs text-red-800" role="alert">
-            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-            <span>{setupError}</span>
+          <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-800" role="alert">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{setupError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadExtensionSetupAndFleet()}
+              className="px-3 py-1.5 text-xs font-semibold text-red-900 bg-white border border-red-300 rounded-md hover:bg-red-100 whitespace-nowrap shrink-0"
+            >
+              Retry Setup
+            </button>
           </div>
         )}
 

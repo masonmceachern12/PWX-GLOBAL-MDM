@@ -62,14 +62,27 @@ export async function fetchChromeExtensionSetup(
   firebaseIdToken: string,
   serverOrigin: string
 ): Promise<ChromeExtensionSetupInfo> {
-  const response = await fetch('/api/chrome-extension/setup', {
-    method: 'POST',
+  const cleanOrigin = serverOrigin.trim().replace(/\/+$/, '');
+  const isSameOrigin =
+    typeof window !== 'undefined' && cleanOrigin === window.location.origin;
+  const base = isSameOrigin ? '' : cleanOrigin;
+  const url = `${base}/api/chrome-extension/setup?o=${encodeURIComponent(cleanOrigin)}`;
+
+  const response = await fetch(url, {
+    method: 'GET',
     headers: {
-      'Content-Type': 'application/json',
       Authorization: `Bearer ${firebaseIdToken}`,
     },
-    body: JSON.stringify({ serverOrigin }),
   });
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (response.status === 405 || response.status === 404 || response.ok) {
+      throw new Error(
+        'This preview URL is serving static files without the Node backend. Open the Development App URL or re-publish the app so the Chrome Extension server is active.'
+      );
+    }
+  }
 
   const payload = (await response.json().catch(() => ({}))) as Partial<ChromeExtensionSetupInfo> & {
     error?: string;
@@ -81,14 +94,24 @@ export async function fetchChromeExtensionSetup(
 }
 
 export async function fetchExtensionSyncedFleet(
-  firebaseIdToken: string
+  firebaseIdToken: string,
+  serverOrigin?: string
 ): Promise<ExtensionSyncedBrowser[]> {
-  const response = await fetch('/api/chrome-extension/fleet', {
+  const cleanOrigin = serverOrigin?.trim().replace(/\/+$/, '');
+  const isSameOrigin =
+    !cleanOrigin || (typeof window !== 'undefined' && cleanOrigin === window.location.origin);
+  const base = isSameOrigin ? '' : cleanOrigin;
+
+  const response = await fetch(`${base}/api/chrome-extension/fleet`, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${firebaseIdToken}`,
     },
   });
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    return [];
+  }
   if (!response.ok) {
     const payload = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(payload.error || `Unable to fetch synced extension fleet (HTTP ${response.status}).`);
