@@ -63,25 +63,33 @@ export async function fetchChromeExtensionSetup(
   serverOrigin: string
 ): Promise<ChromeExtensionSetupInfo> {
   const cleanOrigin = serverOrigin.trim().replace(/\/+$/, '');
+  const query = `o=${encodeURIComponent(cleanOrigin)}`;
+  const sameOriginUrl = `/api/chrome-extension/setup?${query}`;
   const isSameOrigin =
     typeof window !== 'undefined' && cleanOrigin === window.location.origin;
-  const base = isSameOrigin ? '' : cleanOrigin;
-  const url = `${base}/api/chrome-extension/setup?o=${encodeURIComponent(cleanOrigin)}`;
 
-  const response = await fetch(url, {
+  let response = await fetch(sameOriginUrl, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${firebaseIdToken}`,
     },
   });
 
-  const contentType = response.headers.get('content-type') || '';
+  let contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json') && !isSameOrigin && cleanOrigin) {
+    response = await fetch(`${cleanOrigin}/api/chrome-extension/setup?${query}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+    });
+    contentType = response.headers.get('content-type') || '';
+  }
+
   if (!contentType.includes('application/json')) {
-    if (response.status === 405 || response.status === 404 || response.ok) {
-      throw new Error(
-        'This preview URL is serving static files without the Node backend. Open the Development App URL or re-publish the app so the Chrome Extension server is active.'
-      );
-    }
+    throw new Error(
+      'This preview URL is serving static files without the Node backend. Open the live server URL or deploy the full-stack server.'
+    );
   }
 
   const payload = (await response.json().catch(() => ({}))) as Partial<ChromeExtensionSetupInfo> & {
@@ -100,24 +108,37 @@ export async function fetchExtensionSyncedFleet(
   const cleanOrigin = serverOrigin?.trim().replace(/\/+$/, '');
   const isSameOrigin =
     !cleanOrigin || (typeof window !== 'undefined' && cleanOrigin === window.location.origin);
-  const base = isSameOrigin ? '' : cleanOrigin;
 
-  const response = await fetch(`${base}/api/chrome-extension/fleet`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${firebaseIdToken}`,
-    },
-  });
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    return [];
+  const tryFetch = async (url: string): Promise<ExtensionSyncedBrowser[] | null> => {
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json') || !response.ok) return null;
+      const payload = (await response.json()) as { browsers?: ExtensionSyncedBrowser[] };
+      return Array.isArray(payload.browsers) ? payload.browsers : [];
+    } catch {
+      return null;
+    }
+  };
+
+  const localResult = await tryFetch('/api/chrome-extension/fleet');
+  if (isSameOrigin) {
+    return localResult || [];
   }
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(payload.error || `Unable to fetch synced extension fleet (HTTP ${response.status}).`);
+
+  const remoteResult = cleanOrigin ? await tryFetch(`${cleanOrigin}/api/chrome-extension/fleet`) : null;
+  if (!localResult && !remoteResult) return [];
+
+  const merged = new Map<string, ExtensionSyncedBrowser>();
+  for (const item of [...(localResult || []), ...(remoteResult || [])]) {
+    merged.set(item.deviceId, item);
   }
-  const payload = (await response.json()) as { browsers?: ExtensionSyncedBrowser[] };
-  return Array.isArray(payload.browsers) ? payload.browsers : [];
+  return Array.from(merged.values());
 }
 
 export function formatIsoDate(iso?: string): string {

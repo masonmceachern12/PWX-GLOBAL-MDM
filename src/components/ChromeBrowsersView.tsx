@@ -42,7 +42,7 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 type ChromeTab = 'browsers' | 'users';
 
 const CLIENT_ID_STORAGE_KEY = 'pwx_chrome_oauth_client_id';
-const SHARED_APP_ORIGIN = 'https://ais-pre-4s3h22d2pthju5dx4cixx7-272380489202.europe-west2.run.app';
+const DEFAULT_HOSTING_ORIGIN = 'https://cloud.pwxglobal.co.uk';
 
 interface ChromeBrowsersViewProps {
   savedBrowsers: ChromeBrowserRecord[];
@@ -98,9 +98,7 @@ export function ChromeBrowsersView({
   const [liveProfiles, setLiveProfiles] = useState<ChromeManagedProfile[]>([]);
   const [extensionFleet, setExtensionFleet] = useState<ExtensionSyncedBrowser[]>([]);
   const [extensionSetup, setExtensionSetup] = useState<ChromeExtensionSetupInfo | null>(null);
-  const [extensionOrigin, setExtensionOrigin] = useState<string>(() =>
-    typeof window !== 'undefined' ? window.location.origin : SHARED_APP_ORIGIN
-  );
+  const [extensionOrigin, setExtensionOrigin] = useState<string>(DEFAULT_HOSTING_ORIGIN);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [syncingExtension, setSyncingExtension] = useState(false);
 
@@ -600,7 +598,7 @@ export function ChromeBrowsersView({
                   htmlFor="pwx-sync-server-origin"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Sync Server URL baked into extension (use your published/shared URL for fleet devices)
+                  Hosting URL baked into extension &amp; update feed
                 </label>
                 <input
                   id="pwx-sync-server-origin"
@@ -613,12 +611,23 @@ export function ChromeBrowsersView({
               <button
                 type="button"
                 onClick={() => {
-                  setExtensionOrigin(SHARED_APP_ORIGIN);
-                  void loadExtensionSetupAndFleet(SHARED_APP_ORIGIN);
+                  setExtensionOrigin(DEFAULT_HOSTING_ORIGIN);
+                  void loadExtensionSetupAndFleet(DEFAULT_HOSTING_ORIGIN);
                 }}
                 className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
               >
-                Use Shared App URL
+                Use cloud.pwxglobal.co.uk
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const current = typeof window !== 'undefined' ? window.location.origin : DEFAULT_HOSTING_ORIGIN;
+                  setExtensionOrigin(current);
+                  void loadExtensionSetupAndFleet(current);
+                }}
+                className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+              >
+                Use Current URL
               </button>
               <button
                 type="button"

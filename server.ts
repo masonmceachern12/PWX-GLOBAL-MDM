@@ -61,6 +61,10 @@ function formatGoogleApiError(status: number, rawMessage?: string): string {
   return rawMessage || `Google Admin request failed with status ${status}.`;
 }
 
+const DEFAULT_HOSTING_ORIGIN = (
+  process.env.PUBLIC_APP_URL || 'https://cloud.pwxglobal.co.uk'
+).replace(/\/+$/, '');
+
 function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
   if (requestedOrigin && /^https?:\/\/[a-zA-Z0-9._:-]+$/.test(requestedOrigin.trim())) {
     return requestedOrigin.trim().replace(/\/+$/, '');
@@ -70,8 +74,11 @@ function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
     typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim()
       ? forwardedProto.split(',')[0].trim()
       : req.protocol || 'https';
-  const host = req.get('host') || 'localhost:3000';
-  return `${proto}://${host}`;
+  const host = req.get('host');
+  if (host) {
+    return `${proto}://${host}`;
+  }
+  return DEFAULT_HOSTING_ORIGIN;
 }
 
 async function startServer() {
@@ -122,8 +129,8 @@ async function startServer() {
         syncToken,
         serverOrigin: origin,
         customUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
-        crxDownloadUrl: `${origin}/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
-        zipDownloadUrl: `${origin}/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
+        crxDownloadUrl: `/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
+        zipDownloadUrl: `/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
       });
     } catch (err) {
       res.status(401).json({
