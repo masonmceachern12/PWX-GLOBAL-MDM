@@ -1716,23 +1716,36 @@ export function ChromeBrowsersView({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-slate-700">Custom Update URL</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy('updateUrl', extensionSetup.customUpdateUrl)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200"
-                    >
-                      {copiedField === 'updateUrl' ? (
-                        <>
-                          <Check className="w-3 h-3 text-green-800" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy</span>
-                        </>
+                    <div className="flex items-center gap-1.5">
+                      {/^https?:\/\//i.test(extensionSetup.customUpdateUrl) && (
+                        <a
+                          href={extensionSetup.customUpdateUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-green-800 bg-green-50 border border-green-200 rounded-md hover:bg-green-100"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open XML</span>
+                        </a>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('updateUrl', extensionSetup.customUpdateUrl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200"
+                      >
+                        {copiedField === 'updateUrl' ? (
+                          <>
+                            <Check className="w-3 h-3 text-green-800" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                   <p className="font-mono text-slate-900 break-all bg-slate-50 px-3 py-2 rounded-lg">
                     {extensionSetup.customUpdateUrl}
