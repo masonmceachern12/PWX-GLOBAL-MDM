@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onSnapshot } from 'firebase/firestore';
 import {
   Laptop,
@@ -11,7 +11,9 @@ import {
   Monitor,
   Smartphone,
   TabletSmartphone,
-  Globe,
+  LayoutGrid,
+  Users,
+  Puzzle,
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import { handleFirestoreError, OperationType } from './lib/firebase';
@@ -26,7 +28,10 @@ import type {
 } from './types/mdm';
 import { SignInView } from './components/SignInView';
 import { DevicesView } from './components/DevicesView';
-import { ChromeBrowsersView } from './components/ChromeBrowsersView';
+import {
+  ChromeBrowsersView,
+  type ChromeConsoleMode,
+} from './components/ChromeBrowsersView';
 import { PoliciesView } from './components/PoliciesView';
 import { AppsView } from './components/AppsView';
 import { EnrollmentView } from './components/EnrollmentView';
@@ -34,7 +39,15 @@ import { AuditLogView } from './components/AuditLogView';
 import { DeviceInspectorDrawer } from './components/DeviceInspectorDrawer';
 import { EnrollDeviceModal } from './components/EnrollDeviceModal';
 
-type SectionTab = 'devices' | 'chrome' | 'policies' | 'apps' | 'enrollment' | 'audit';
+type SectionTab =
+  | 'chrome-console'
+  | 'chrome-users'
+  | 'chrome-extension'
+  | 'devices'
+  | 'policies'
+  | 'apps'
+  | 'enrollment'
+  | 'audit';
 
 function sortByCreatedAtDesc<T extends { createdAt?: { toMillis: () => number } }>(
   items: T[]
@@ -46,7 +59,7 @@ function sortByCreatedAtDesc<T extends { createdAt?: { toMillis: () => number } 
 
 export default function App() {
   const { user, profile, authReady, signOutUser, refreshProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState<SectionTab>('devices');
+  const [activeTab, setActiveTab] = useState<SectionTab>('chrome-console');
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [policies, setPolicies] = useState<CompliancePolicy[]>([]);
@@ -54,6 +67,10 @@ export default function App() {
   const [tokens, setTokens] = useState<EnrollmentToken[]>([]);
   const [commands, setCommands] = useState<AuditCommand[]>([]);
   const [savedBrowsers, setSavedBrowsers] = useState<ChromeBrowserRecord[]>([]);
+  const [chromeCounts, setChromeCounts] = useState<{ browsers: number; users: number }>({
+    browsers: 0,
+    users: 0,
+  });
   const [loadingDevices, setLoadingDevices] = useState(true);
 
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
@@ -71,6 +88,7 @@ export default function App() {
       setTokens([]);
       setCommands([]);
       setSavedBrowsers([]);
+      setChromeCounts({ browsers: 0, users: 0 });
       setLoadingDevices(false);
       return;
     }
@@ -190,11 +208,23 @@ export default function App() {
     }
   };
 
+  const handleChromeModeChange = useCallback((next: ChromeConsoleMode) => {
+    if (next === 'console') setActiveTab('chrome-console');
+    else if (next === 'users') setActiveTab('chrome-users');
+    else setActiveTab('chrome-extension');
+  }, []);
+
+  const handleFleetCountsChange = useCallback((counts: { browsers: number; users: number }) => {
+    setChromeCounts((prev) =>
+      prev.browsers === counts.browsers && prev.users === counts.users ? prev : counts
+    );
+  }, []);
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-sm font-medium text-slate-500">
-          Initializing PWX Global MDM...
+          Initializing PWX Global Console...
         </div>
       </div>
     );
@@ -204,28 +234,51 @@ export default function App() {
     return <SignInView />;
   }
 
+  const isChromeTab =
+    activeTab === 'chrome-console' ||
+    activeTab === 'chrome-users' ||
+    activeTab === 'chrome-extension';
+
+  const chromeMode: ChromeConsoleMode =
+    activeTab === 'chrome-users'
+      ? 'users'
+      : activeTab === 'chrome-extension'
+      ? 'extension'
+      : 'console';
+
   const topNavItems: Array<{
     id: SectionTab;
     label: string;
   }> = [
+    { id: 'chrome-console', label: 'Live Console' },
+    { id: 'chrome-users', label: 'Users' },
+    { id: 'chrome-extension', label: 'Extension' },
     { id: 'devices', label: 'Devices' },
-    { id: 'chrome', label: 'Chrome' },
-    { id: 'policies', label: 'Policies' },
-    { id: 'apps', label: 'Applications' },
     { id: 'audit', label: 'Audit Log' },
   ];
 
-  const sidebarItems: Array<{
+  const chromeSidebarItems: Array<{
     id: SectionTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
+    count?: number;
   }> = [
-    { id: 'devices', label: 'Devices', icon: Laptop },
-    { id: 'chrome', label: 'Chrome Browsers', icon: Globe },
-    { id: 'policies', label: 'Policies', icon: ShieldCheck },
-    { id: 'apps', label: 'Applications', icon: AppWindow },
-    { id: 'enrollment', label: 'Enrollment', icon: KeyRound },
-    { id: 'audit', label: 'Audit Log', icon: History },
+    { id: 'chrome-console', label: 'Live Console', icon: LayoutGrid, count: chromeCounts.browsers },
+    { id: 'chrome-users', label: 'Users & Profiles', icon: Users, count: chromeCounts.users },
+    { id: 'chrome-extension', label: 'Extension Config', icon: Puzzle },
+  ];
+
+  const mdmSidebarItems: Array<{
+    id: SectionTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count: number;
+  }> = [
+    { id: 'devices', label: 'Devices', icon: Laptop, count: devices.length },
+    { id: 'policies', label: 'Policies', icon: ShieldCheck, count: policies.length },
+    { id: 'apps', label: 'Applications', icon: AppWindow, count: apps.length },
+    { id: 'enrollment', label: 'Enrollment', icon: KeyRound, count: tokens.length },
+    { id: 'audit', label: 'Audit Log', icon: History, count: commands.length },
   ];
 
   const userInitials = (profile?.displayName || user.email || 'FA')
@@ -240,7 +293,7 @@ export default function App() {
       <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
         <button
           type="button"
-          onClick={() => setActiveTab('devices')}
+          onClick={() => setActiveTab('chrome-console')}
           className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
           <img
@@ -290,8 +343,8 @@ export default function App() {
         <aside className="hidden lg:flex lg:w-60 shrink-0 bg-white border-r border-slate-200 flex-col justify-between p-5">
           <div className="space-y-6">
             <div className="space-y-1">
-              <p className="px-2.5 text-xs font-semibold text-slate-400">Console Views</p>
-              {sidebarItems.map((item) => {
+              <p className="px-2.5 text-xs font-semibold text-slate-400">Chrome Management</p>
+              {chromeSidebarItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -309,19 +362,39 @@ export default function App() {
                       <Icon className={`w-4 h-4 ${active ? 'text-green-800' : 'text-slate-400'}`} />
                       <span>{item.label}</span>
                     </span>
-                    {item.id !== 'chrome' && (
+                    {typeof item.count === 'number' && (
                       <span className="font-mono text-xs text-slate-400 tabular-nums">
-                        {item.id === 'devices'
-                          ? devices.length
-                          : item.id === 'policies'
-                          ? policies.length
-                          : item.id === 'apps'
-                          ? apps.length
-                          : item.id === 'enrollment'
-                          ? tokens.length
-                          : commands.length}
+                        {item.count}
                       </span>
                     )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-1">
+              <p className="px-2.5 text-xs font-semibold text-slate-400">Endpoint MDM</p>
+              {mdmSidebarItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-100 text-slate-900'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className={`w-4 h-4 ${active ? 'text-green-800' : 'text-slate-400'}`} />
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      {item.count}
+                    </span>
                   </button>
                 );
               })}
@@ -373,8 +446,8 @@ export default function App() {
                 className="w-8 h-8 rounded-lg object-cover border border-slate-200 shrink-0"
               />
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900 truncate">PWX Global MDM</p>
-                <p className="text-xs text-slate-500 truncate">Enterprise Fleet</p>
+                <p className="text-xs font-semibold text-slate-900 truncate">PWX Global</p>
+                <p className="text-xs text-slate-500 truncate">Chrome &amp; MDM Console</p>
               </div>
             </div>
             <div className="flex items-center gap-2.5">
@@ -409,7 +482,7 @@ export default function App() {
         </aside>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 min-w-0 p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        <main className="flex-1 min-w-0 p-6 lg:p-8 w-full max-w-[1600px] mx-auto">
           <div className="lg:hidden mb-6 pb-3 border-b border-slate-200 flex items-center justify-between gap-4">
             <span className="text-xs text-slate-500 truncate">{actorEmail}</span>
             <button
@@ -421,6 +494,19 @@ export default function App() {
               <span>Sign Out</span>
             </button>
           </div>
+
+          <div className={isChromeTab ? 'block' : 'hidden'}>
+            <ChromeBrowsersView
+              mode={chromeMode}
+              savedBrowsers={savedBrowsers}
+              auditCommands={commands}
+              ownerId={uid}
+              actorEmail={actorEmail}
+              onNavigateMode={handleChromeModeChange}
+              onFleetCountsChange={handleFleetCountsChange}
+            />
+          </div>
+
           {activeTab === 'devices' && (
             <DevicesView
               devices={devices}
@@ -431,13 +517,6 @@ export default function App() {
               onSelectDevice={(d) => setSelectedDeviceId(d.id)}
               onOpenEnrollModal={() => setEnrollOpen(true)}
               onOpenEnrollment={() => setActiveTab('enrollment')}
-            />
-          )}
-          {activeTab === 'chrome' && (
-            <ChromeBrowsersView
-              savedBrowsers={savedBrowsers}
-              ownerId={uid}
-              actorEmail={actorEmail}
             />
           )}
           {activeTab === 'policies' && (

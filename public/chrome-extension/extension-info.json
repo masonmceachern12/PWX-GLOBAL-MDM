@@ -4,5 +4,6 @@
   "customUpdateUrl": "https://pwx-global-md.powerxedits7567.workers.dev/chrome-extension/update.xml",
   "crxUrl": "https://pwx-global-md.powerxedits7567.workers.dev/chrome-extension/pwx-global-fleet-agent.crx",
   "hostingPackDownloadUrl": "/chrome-extension/pwx-global-fleet-agent-hosting.zip",
-  "zipDownloadUrl": "/chrome-extension/pwx-global-fleet-agent.zip"
+  "zipDownloadUrl": "/chrome-extension/pwx-global-fleet-agent.zip",
+  "version": "1.0.3"
 }

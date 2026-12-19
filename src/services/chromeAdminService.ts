@@ -203,6 +203,67 @@ export async function fetchExtensionSyncedFleet(
   return Array.from(merged.values());
 }
 
+export type ChromeCommandType = 'lock' | 'unlock' | 'message' | 'launch_url' | 'sync';
+
+export interface ChromeRemoteCommand {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  type: ChromeCommandType;
+  payloadText: string;
+  status: 'queued' | 'delivered';
+  createdAtIso: string;
+  deliveredAtIso?: string;
+}
+
+export async function sendChromeCommands(
+  firebaseIdToken: string,
+  deviceIds: string[],
+  type: ChromeCommandType,
+  payloadText = ''
+): Promise<ChromeRemoteCommand[]> {
+  const response = await fetch('/api/chrome-extension/command', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({ deviceIds, type, payloadText }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    commands?: ChromeRemoteCommand[];
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Command dispatch failed (${response.status}).`);
+  }
+
+  return Array.isArray(payload.commands) ? payload.commands : [];
+}
+
+export async function fetchChromeCommands(
+  firebaseIdToken: string
+): Promise<ChromeRemoteCommand[]> {
+  try {
+    const response = await fetch('/api/chrome-extension/commands', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json') || !response.ok) return [];
+    const payload = (await response.json().catch(() => ({}))) as {
+      commands?: ChromeRemoteCommand[];
+    };
+    return Array.isArray(payload.commands) ? payload.commands : [];
+  } catch {
+    return [];
+  }
+}
+
 export function formatIsoDate(iso?: string): string {
   if (!iso) return '—';
   try {

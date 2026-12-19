@@ -40,12 +40,12 @@ export function SignInView() {
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-7 space-y-6">
           <h1 className="text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
-            PWX Global Device &amp; Chrome Browser Management
+            PWX Global Chrome &amp; Workspace Management Console
           </h1>
           <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-            Enroll corporate and BYOD endpoints, inspect enrolled Chrome browsers and signed-in
-            Chrome user profiles from Google Admin, enforce security baselines, and dispatch audited
-            remote lock or wipe commands.
+            Monitor all logged-in Google Workspace users, managed Chrome profiles, and enrolled
+            browsers in a live thumbnail console. Force-install the Chrome extension, send messages,
+            launch URLs, lock sessions, and manage your MDM fleet in one place.
           </p>
 
           <div className="pt-2 flex flex-wrap items-center gap-4">

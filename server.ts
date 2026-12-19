@@ -9,9 +9,12 @@ import {
   buildExtensionHostingPackZip,
   buildExtensionZip,
   buildUpdateManifestXml,
+  enqueueChromeCommands,
   getExtensionIdentity,
+  listChromeCommands,
   listSyncedChromeBrowsers,
   mintSyncToken,
+  popPendingCommandsForDevice,
   recordSyncedChromeBrowser,
   verifyFirebaseIdToken,
   verifySyncToken,
@@ -92,17 +95,6 @@ async function startServer() {
   // Self-Hosted $0 Chrome Extension Distribution & Live Sync
   // =========================================================================
 
-  app.use('/api/chrome-extension', (req: Request, res: Response, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
-  });
-
   const handleExtensionSetup = async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -129,7 +121,8 @@ async function startServer() {
         extensionId,
         syncToken,
         serverOrigin: origin,
-        customUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
+        customUpdateUrl: `${origin}/chrome-extension/update.xml`,
+        dynamicUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
         crxDownloadUrl: `/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
         hostingPackDownloadUrl: `/api/chrome-extension/hosting-pack.zip?t=${encodedToken}&o=${encodedOrigin}`,
         zipDownloadUrl: `/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
@@ -243,7 +236,8 @@ async function startServer() {
 
     try {
       const record = recordSyncedChromeBrowser(ownerId, req.body || {});
-      res.json({ ok: true, record });
+      const pendingCommands = popPendingCommandsForDevice(ownerId, record.deviceId);
+      res.json({ ok: true, record, pendingCommands });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Invalid browser telemetry payload.',
@@ -267,6 +261,54 @@ async function startServer() {
       res.status(401).json({
         error: err instanceof Error ? err.message : 'Unable to verify Firebase session.',
       });
+    }
+  });
+
+  app.get('/api/chrome-extension/commands', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+
+    try {
+      const idToken = authHeader.slice('Bearer '.length).trim();
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const commands = listChromeCommands(uid);
+      res.json({ commands });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Firebase session.',
+      });
+    }
+  });
+
+  app.post('/api/chrome-extension/command', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+
+    try {
+      const idToken = authHeader.slice('Bearer '.length).trim();
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as {
+        deviceIds?: unknown;
+        type?: unknown;
+        payloadText?: unknown;
+      };
+      const deviceIds = Array.isArray(body.deviceIds)
+        ? body.deviceIds.map((v) => String(v || ''))
+        : [];
+      const type = typeof body.type === 'string' ? body.type : '';
+      const payloadText = typeof body.payloadText === 'string' ? body.payloadText : '';
+      const created = enqueueChromeCommands(uid, deviceIds, type, payloadText);
+      res.json({ ok: true, commands: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to queue Chrome command.';
+      const status = msg.includes('Firebase') || msg.includes('token') ? 401 : 400;
+      res.status(status).json({ error: msg });
     }
   });
 

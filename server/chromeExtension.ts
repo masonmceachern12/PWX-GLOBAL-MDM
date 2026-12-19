@@ -26,17 +26,33 @@ interface CachedCerts {
   expiresAtMs: number;
 }
 
+export type ChromeCommandType = 'lock' | 'unlock' | 'message' | 'launch_url' | 'sync';
+
+export interface ChromeRemoteCommand {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  type: ChromeCommandType;
+  payloadText: string;
+  status: 'queued' | 'delivered';
+  createdAtIso: string;
+  deliveredAtIso?: string;
+}
+
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const KEY_PATH = path.join(DATA_DIR, 'crx-signing-key.pem');
 const SECRET_PATH = path.join(DATA_DIR, 'extension-sync-secret.key');
 const STORE_PATH = path.join(DATA_DIR, 'chrome-extension-fleet.json');
+const COMMANDS_PATH = path.join(DATA_DIR, 'chrome-extension-commands.json');
 
 let cachedKeyPair: { privateKeyPem: string; publicKeySpkiDer: Buffer; extensionId: string } | null =
   null;
 let cachedHmacSecret: Buffer | null = null;
 let cachedCerts: CachedCerts | null = null;
 const memoryFleetStore = new Map<string, StoredExtensionRecord>();
+const memoryCommandStore: ChromeRemoteCommand[] = [];
 let storeLoaded = false;
+let commandsLoaded = false;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -72,6 +88,47 @@ function persistStore(): void {
     fs.writeFileSync(STORE_PATH, JSON.stringify(obj, null, 2), 'utf8');
   } catch {
     // Best-effort persistence on ephemeral filesystem
+  }
+}
+
+function loadCommandsOnce(): void {
+  if (commandsLoaded) return;
+  commandsLoaded = true;
+  try {
+    if (fs.existsSync(COMMANDS_PATH)) {
+      const raw = fs.readFileSync(COMMANDS_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as ChromeRemoteCommand[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(-300)) {
+          if (item && typeof item.id === 'string' && typeof item.ownerId === 'string') {
+            memoryCommandStore.push(item);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file and start clean
+  }
+}
+
+function persistCommands(): void {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(COMMANDS_PATH, JSON.stringify(memoryCommandStore.slice(-300), null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence on ephemeral filesystem
+  }
+}
+
+function sanitizeHttpUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return null;
   }
 }
 
@@ -272,10 +329,10 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
     manifest_version: 3,
     name: 'PWX Global Fleet Agent',
     short_name: 'PWX Agent',
-    version: '1.0.2',
+    version: '1.0.3',
     description:
-      'Reports enrolled Chrome browser metadata and signed-in profile info to PWX Global MDM.',
-    permissions: ['identity', 'identity.email', 'alarms', 'storage', 'management'],
+      'Reports enrolled Chrome browser metadata, signed-in profiles, and executes managed admin actions for PWX Global.',
+    permissions: ['identity', 'identity.email', 'alarms', 'storage', 'management', 'tabs', 'notifications'],
     host_permissions: hostPerms,
     background: {
       service_worker: 'background.js',
@@ -417,11 +474,53 @@ async function collectTelemetry() {
   };
 }
 
+async function executeRemoteCommand(cmd) {
+  if (!cmd || typeof cmd.type !== 'string') return;
+  if (cmd.type === 'lock') {
+    await chrome.storage.local.set({ pwx_locked: true });
+    if (chrome.action && chrome.action.setBadgeText) {
+      chrome.action.setBadgeText({ text: 'LOCK' });
+      chrome.action.setBadgeBackgroundColor({ color: '#991b1b' });
+    }
+    if (chrome.notifications && chrome.notifications.create) {
+      chrome.notifications.create('pwx-lock-' + Date.now(), {
+        type: 'basic',
+        iconUrl: 'icon128.png',
+        title: 'Browser Locked by Administrator',
+        message: cmd.payloadText || 'Your administrator has paused this browser session.',
+      });
+    }
+  } else if (cmd.type === 'unlock') {
+    await chrome.storage.local.set({ pwx_locked: false });
+    if (chrome.action && chrome.action.setBadgeText) {
+      chrome.action.setBadgeText({ text: '' });
+    }
+  } else if (cmd.type === 'message') {
+    if (chrome.notifications && chrome.notifications.create && cmd.payloadText) {
+      chrome.notifications.create('pwx-msg-' + Date.now(), {
+        type: 'basic',
+        iconUrl: 'icon128.png',
+        title: 'PWX Global Administrator Message',
+        message: String(cmd.payloadText).slice(0, 240),
+      });
+    }
+  } else if (cmd.type === 'launch_url') {
+    try {
+      const parsed = new URL(String(cmd.payloadText || '').trim());
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({ url: parsed.toString() });
+      }
+    } catch {
+      // Ignore invalid URL payload
+    }
+  }
+}
+
 async function sendHeartbeat() {
   try {
     const [cfg, telemetry] = await Promise.all([loadConfig(), collectTelemetry()]);
     if (!cfg.syncToken) return;
-    await fetch(cfg.apiBase + '/api/chrome-extension/sync', {
+    const res = await fetch(cfg.apiBase + '/api/chrome-extension/sync', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -429,6 +528,14 @@ async function sendHeartbeat() {
       },
       body: JSON.stringify(telemetry),
     });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data && Array.isArray(data.pendingCommands)) {
+        for (const cmd of data.pendingCommands) {
+          await executeRemoteCommand(cmd);
+        }
+      }
+    }
   } catch (err) {
     console.warn('PWX Global Fleet sync deferred:', err);
   }
@@ -504,7 +611,7 @@ pushTelemetry();
       ${hasAllIcons ? '<img src="icon48.png" alt="PWX" class="logo" />' : ''}
       <div>
         <h1>PWX Global Fleet Agent</h1>
-        <p class="sub">Active &middot; v1.0.2</p>
+        <p class="sub">Active &middot; v1.0.3</p>
       </div>
     </header>
     <main class="card">
@@ -777,7 +884,7 @@ export function buildUpdateManifestXml(extensionId: string, codebaseUrl: string)
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
   <app appid="${extensionId}">
-    <updatecheck codebase="${escapedUrl}" version="1.0.2" status="ok" />
+    <updatecheck codebase="${escapedUrl}" version="1.0.3" status="ok" />
   </app>
 </gupdate>
 `;
@@ -826,4 +933,106 @@ export function listSyncedChromeBrowsers(ownerId: string): StoredExtensionRecord
   }
   results.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   return results;
+}
+
+const ALLOWED_COMMAND_TYPES = new Set<ChromeCommandType>([
+  'lock',
+  'unlock',
+  'message',
+  'launch_url',
+  'sync',
+]);
+
+export function enqueueChromeCommands(
+  ownerId: string,
+  deviceIds: string[],
+  type: string,
+  rawPayloadText?: string
+): ChromeRemoteCommand[] {
+  loadCommandsOnce();
+  const commandType = type.trim() as ChromeCommandType;
+  if (!ALLOWED_COMMAND_TYPES.has(commandType)) {
+    throw new Error('Unsupported Chrome command type.');
+  }
+
+  let payloadText = String(rawPayloadText || '').trim().slice(0, 240);
+  if (commandType === 'launch_url') {
+    const safeUrl = sanitizeHttpUrl(payloadText);
+    if (!safeUrl) {
+      throw new Error('Launch URL must be a valid http:// or https:// address.');
+    }
+    payloadText = safeUrl;
+  } else if (commandType === 'message' && !payloadText) {
+    throw new Error('Message text is required.');
+  }
+
+  const cleanIds = Array.from(
+    new Set(
+      deviceIds
+        .map((id) =>
+          String(id || '')
+            .trim()
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, 80)
+        )
+        .filter(Boolean)
+    )
+  ).slice(0, 100);
+
+  if (cleanIds.length === 0) {
+    throw new Error('Select at least one Chrome browser target.');
+  }
+
+  const created: ChromeRemoteCommand[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const deviceId of cleanIds) {
+    const cmd: ChromeRemoteCommand = {
+      id: `cmd_${crypto.randomBytes(8).toString('hex')}`,
+      ownerId,
+      deviceId,
+      type: commandType,
+      payloadText,
+      status: 'queued',
+      createdAtIso: nowIso,
+    };
+    memoryCommandStore.push(cmd);
+    created.push(cmd);
+  }
+
+  while (memoryCommandStore.length > 300) {
+    memoryCommandStore.shift();
+  }
+  persistCommands();
+  return created;
+}
+
+export function popPendingCommandsForDevice(
+  ownerId: string,
+  deviceId: string
+): ChromeRemoteCommand[] {
+  loadCommandsOnce();
+  const delivered: ChromeRemoteCommand[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const cmd of memoryCommandStore) {
+    if (cmd.ownerId === ownerId && cmd.deviceId === deviceId && cmd.status === 'queued') {
+      cmd.status = 'delivered';
+      cmd.deliveredAtIso = nowIso;
+      delivered.push({ ...cmd });
+    }
+  }
+
+  if (delivered.length > 0) {
+    persistCommands();
+  }
+  return delivered;
+}
+
+export function listChromeCommands(ownerId: string): ChromeRemoteCommand[] {
+  loadCommandsOnce();
+  return memoryCommandStore
+    .filter((cmd) => cmd.ownerId === ownerId)
+    .slice(-150)
+    .reverse();
 }

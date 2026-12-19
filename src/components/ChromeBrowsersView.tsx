@@ -1,27 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
   Globe,
+  LayoutGrid,
+  List,
+  Lock,
+  MessageSquare,
+  Plus,
+  Puzzle,
   RefreshCw,
   Search,
-  UserCheck,
-  AlertTriangle,
-  ChevronRight,
-  X,
+  Unlock,
   Upload,
-  Plus,
-  Trash2,
-  Copy,
-  Check,
-  Download,
-  Puzzle,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  fetchChromeCommands,
   fetchChromeExtensionSetup,
   fetchChromeFleet,
   fetchExtensionSyncedFleet,
   formatIsoDate,
+  sendChromeCommands,
+  type ChromeCommandType,
   type ChromeExtensionSetupInfo,
+  type ChromeRemoteCommand,
   type ExtensionSyncedBrowser,
 } from '../services/chromeAdminService';
 import { requestChromeAdminTokenWithClientId } from '../lib/gsi';
@@ -30,40 +38,43 @@ import {
   deleteChromeBrowserRecord,
   formatTimestamp,
   importGoogleAdminChromeCsv,
+  logChromeManagementAction,
   upsertSyncedChromeBrowsers,
 } from '../services/mdmService';
 import type {
+  AuditAction,
+  AuditCommand,
   ChromeBrowserDevice,
   ChromeBrowserRecord,
   ChromeManagedProfile,
 } from '../types/mdm';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import {
+  ChromeBrowserFocusModal,
+  type UnifiedBrowserEntry,
+} from './ChromeBrowserFocusModal';
+import {
+  AddManualBrowserModal,
+  LaunchUrlModal,
+  SendMessageModal,
+} from './ChromeConsoleModals';
 
-type ChromeTab = 'browsers' | 'users';
+export type ChromeConsoleMode = 'console' | 'users' | 'extension';
+type DisplayMode = 'grid' | 'list';
+type ThumbSize = 'compact' | 'standard' | 'large';
+type AffiliationFilter = 'all' | 'affiliated' | 'unaffiliated';
 
 const CLIENT_ID_STORAGE_KEY = 'pwx_chrome_oauth_client_id';
 const DEFAULT_HOSTING_ORIGIN = 'https://pwx-global-md.powerxedits7567.workers.dev';
 
 interface ChromeBrowsersViewProps {
+  mode: ChromeConsoleMode;
   savedBrowsers: ChromeBrowserRecord[];
+  auditCommands: AuditCommand[];
   ownerId: string;
   actorEmail: string;
-}
-
-interface UnifiedBrowserRow {
-  key: string;
-  firestoreId?: string;
-  deviceId: string;
-  machineName: string;
-  osLabel: string;
-  chromeVersion: string;
-  orgUnitPath: string;
-  signedInEmails: string[];
-  policyCount: number;
-  extensionCount: number;
-  lastActivity: string;
-  sourceLabel: 'Live Google Admin' | 'Google Admin CSV' | 'Manual Entry' | 'Chrome Extension';
-  rawLive?: ChromeBrowserDevice;
+  onNavigateMode: (next: ChromeConsoleMode) => void;
+  onFleetCountsChange?: (counts: { browsers: number; users: number }) => void;
 }
 
 interface AggregatedSignedInUser {
@@ -72,16 +83,106 @@ interface AggregatedSignedInUser {
   displayName: string;
   source: string;
   affiliated: boolean | null;
+  orgUnitPath: string;
   machineName: string;
+  deviceId: string;
   osLabel: string;
   browserVersion: string;
   lastActivity: string;
 }
 
+function getInitials(emailOrName: string): string {
+  if (!emailOrName) return 'BR';
+  const local = emailOrName.split('@')[0] || emailOrName;
+  const parts = local.split(/[._\s-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return local.slice(0, 2).toUpperCase();
+}
+
+function downloadSnapshotPng(browser: UnifiedBrowserEntry, locked: boolean): void {
+  const canvas = document.createElement('canvas');
+  canvas.width = 960;
+  canvas.height = 540;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 960, 540);
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, 960, 54);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText(`PWX Global Chrome Snapshot — ${browser.machineName}`, 28, 34);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '400 14px monospace';
+  ctx.fillText(`${browser.osLabel} · Chrome ${browser.chromeVersion}`, 610, 33);
+
+  ctx.fillStyle = locked ? '#7f1d1d' : '#14532d';
+  ctx.fillRect(28, 84, 904, 108);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 28px sans-serif';
+  ctx.fillText(
+    locked ? 'Browser Locked by Administrator' : browser.signedInEmails[0] || 'No signed-in user reported',
+    52,
+    134
+  );
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '400 16px sans-serif';
+  ctx.fillText(
+    `Source: ${browser.sourceLabel}   |   Org Unit: ${browser.orgUnitPath}   |   Last Activity: ${browser.lastActivity}`,
+    52,
+    168
+  );
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(28, 224, 904, 240);
+
+  const lines = [
+    ['Device ID', browser.deviceId],
+    ['Operating System', browser.osLabel],
+    ['Chrome Version', browser.chromeVersion],
+    ['Extensions Reported', String(browser.extensionCount)],
+    ['Policies Applied', String(browser.policyCount)],
+    ['Signed-In Accounts', browser.signedInEmails.join(', ') || 'None reported'],
+    ['Snapshot Captured', new Date().toISOString()],
+  ];
+
+  lines.forEach(([label, value], i) => {
+    const y = 266 + i * 30;
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 14px sans-serif';
+    ctx.fillText(label, 52, y);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '400 14px monospace';
+    ctx.fillText(String(value).slice(0, 74), 250, y);
+  });
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '400 12px sans-serif';
+  ctx.fillText('Generated from live PWX Global telemetry metadata.', 28, 506);
+
+  const link = document.createElement('a');
+  const safeName = browser.machineName.toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'browser';
+  link.download = `pwx-snapshot-${safeName}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}
+
 export function ChromeBrowsersView({
+  mode,
   savedBrowsers,
+  auditCommands,
   ownerId,
   actorEmail,
+  onNavigateMode,
+  onFleetCountsChange,
 }: ChromeBrowsersViewProps) {
   const {
     user,
@@ -91,12 +192,24 @@ export function ChromeBrowsersView({
     signingIn,
     clearGoogleAccessToken,
   } = useAuth();
-  const [subTab, setSubTab] = useState<ChromeTab>('browsers');
+
   const [search, setSearch] = useState('');
+  const [displayMode, setDisplayMode] = useState<DisplayMode>('grid');
+  const [thumbSize, setThumbSize] = useState<ThumbSize>('standard');
+  const [selectedOu, setSelectedOu] = useState<string>('ALL');
+  const [selectedSource, setSelectedSource] = useState<string>('ALL');
+  const [onlySignedIn, setOnlySignedIn] = useState(false);
+  const [onlyLocked, setOnlyLocked] = useState(false);
+  const [affiliationFilter, setAffiliationFilter] = useState<AffiliationFilter>('all');
+
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [focusedBrowserKey, setFocusedBrowserKey] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [liveBrowsers, setLiveBrowsers] = useState<ChromeBrowserDevice[]>([]);
   const [liveProfiles, setLiveProfiles] = useState<ChromeManagedProfile[]>([]);
   const [extensionFleet, setExtensionFleet] = useState<ExtensionSyncedBrowser[]>([]);
+  const [remoteCommands, setRemoteCommands] = useState<ChromeRemoteCommand[]>([]);
   const [extensionSetup, setExtensionSetup] = useState<ChromeExtensionSetupInfo | null>(null);
   const [extensionOrigin, setExtensionOrigin] = useState<string>(DEFAULT_HOSTING_ORIGIN);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -104,7 +217,6 @@ export function ChromeBrowsersView({
 
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
-  const [selectedBrowser, setSelectedBrowser] = useState<UnifiedBrowserRow | null>(null);
 
   const [customClientId, setCustomClientId] = useState<string>(() => {
     try {
@@ -117,17 +229,14 @@ export function ChromeBrowsersView({
   const [customAuthError, setCustomAuthError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
-  const [showManualForm, setShowManualForm] = useState(false);
-  const [machineName, setMachineName] = useState('');
-  const [osPlatform, setOsPlatform] = useState('Windows');
-  const [osVersion, setOsVersion] = useState('11');
-  const [chromeVersion, setChromeVersion] = useState('134.0');
-  const [orgUnitPath, setOrgUnitPath] = useState('/');
-  const [signedInUsersInput, setSignedInUsersInput] = useState('');
+  const [showManualModal, setShowManualModal] = useState(false);
   const [submittingManual, setSubmittingManual] = useState(false);
-  const [importFeedback, setImportFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null
-  );
+  const [commandTargets, setCommandTargets] = useState<UnifiedBrowserEntry[]>([]);
+  const [showMessageModal, setShowMessageModal] = useState(false);
+  const [showLaunchUrlModal, setShowLaunchUrlModal] = useState(false);
+  const [dispatchingCommand, setDispatchingCommand] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const savedBrowsersRef = useRef<ChromeBrowserRecord[]>(savedBrowsers);
   savedBrowsersRef.current = savedBrowsers;
@@ -140,12 +249,14 @@ export function ChromeBrowsersView({
       try {
         const idToken = await user.getIdToken();
         const targetOrigin = (originOverride || extensionOrigin || window.location.origin).trim();
-        const [setupInfo, synced] = await Promise.all([
+        const [setupInfo, synced, cmds] = await Promise.all([
           fetchChromeExtensionSetup(idToken, targetOrigin),
           fetchExtensionSyncedFleet(idToken, targetOrigin),
+          fetchChromeCommands(idToken),
         ]);
         setExtensionSetup(setupInfo);
         setExtensionFleet(synced);
+        setRemoteCommands(cmds);
         if (synced.length > 0) {
           await upsertSyncedChromeBrowsers(ownerId, synced, savedBrowsersRef.current);
         }
@@ -171,7 +282,10 @@ export function ChromeBrowsersView({
     setSyncingExtension(true);
     try {
       const idToken = await user.getIdToken();
-      const synced = await fetchExtensionSyncedFleet(idToken, extensionOrigin);
+      const [synced, cmds] = await Promise.all([
+        fetchExtensionSyncedFleet(idToken, extensionOrigin),
+        fetchChromeCommands(idToken),
+      ]);
       setExtensionFleet((prev) => {
         const merged = new Map<string, ExtensionSyncedBrowser>();
         for (const item of [...prev, ...synced]) {
@@ -179,11 +293,12 @@ export function ChromeBrowsersView({
         }
         return Array.from(merged.values());
       });
+      setRemoteCommands(cmds);
       if (synced.length > 0) {
         await upsertSyncedChromeBrowsers(ownerId, synced, savedBrowsersRef.current);
       }
     } catch {
-      // Quiet background poll failure
+      // Quiet background poll
     } finally {
       setSyncingExtension(false);
     }
@@ -310,51 +425,42 @@ export function ChromeBrowsersView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setImportFeedback(null);
+    setFeedback(null);
     try {
       const text = await file.text();
       const count = await importGoogleAdminChromeCsv(ownerId, actorEmail, text);
-      setImportFeedback({
+      setFeedback({
         type: 'ok',
-        text: `Imported ${count} Chrome browser record${count === 1 ? '' : 's'} into PWX Global MDM.`,
+        text: `Imported ${count} Chrome browser record${count === 1 ? '' : 's'}.`,
       });
     } catch (err) {
-      setImportFeedback({
+      setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to parse CSV file.',
       });
     }
   };
 
-  const handleCreateManual = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateManual = async (data: {
+    machineName: string;
+    osPlatform: string;
+    osVersion: string;
+    chromeVersion: string;
+    orgUnitPath: string;
+    signedInUsers: string;
+  }) => {
     setSubmittingManual(true);
-    setImportFeedback(null);
+    setFeedback(null);
     try {
-      await createManualChromeBrowser(ownerId, actorEmail, {
-        machineName,
-        osPlatform,
-        osVersion,
-        chromeVersion,
-        orgUnitPath,
-        signedInUsers: signedInUsersInput,
-      });
-      setMachineName('');
-      setSignedInUsersInput('');
-      setShowManualForm(false);
-      setImportFeedback({ type: 'ok', text: 'Chrome browser record saved.' });
-    } catch (err) {
-      setImportFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save Chrome browser.',
-      });
+      await createManualChromeBrowser(ownerId, actorEmail, data);
+      setFeedback({ type: 'ok', text: `Registered ${data.machineName}.` });
     } finally {
       setSubmittingManual(false);
     }
   };
 
-  const unifiedBrowsers = useMemo<UnifiedBrowserRow[]>(() => {
-    const rows: UnifiedBrowserRow[] = [];
+  const unifiedBrowsers = useMemo<UnifiedBrowserEntry[]>(() => {
+    const rows: UnifiedBrowserEntry[] = [];
     const seenDeviceIds = new Set<string>();
 
     for (const b of liveBrowsers) {
@@ -423,6 +529,28 @@ export function ChromeBrowsersView({
     return rows;
   }, [liveBrowsers, savedBrowsers, extensionFleet]);
 
+  const lockStateByDeviceId = useMemo(() => {
+    const map = new Map<string, boolean>();
+    const noteMap = new Map<string, string>();
+    // remoteCommands is newest-first
+    for (const cmd of [...remoteCommands].reverse()) {
+      if (cmd.type === 'lock') {
+        map.set(cmd.deviceId, true);
+        noteMap.set(cmd.deviceId, 'Locked session');
+      } else if (cmd.type === 'unlock') {
+        map.set(cmd.deviceId, false);
+        noteMap.set(cmd.deviceId, 'Unlocked session');
+      } else if (cmd.type === 'message') {
+        noteMap.set(cmd.deviceId, `Sent message: "${cmd.payloadText.slice(0, 48)}"`);
+      } else if (cmd.type === 'launch_url') {
+        noteMap.set(cmd.deviceId, `Launched ${cmd.payloadText.slice(0, 48)}`);
+      } else if (cmd.type === 'sync') {
+        noteMap.set(cmd.deviceId, 'Requested check-in');
+      }
+    }
+    return { map, noteMap };
+  }, [remoteCommands]);
+
   const signedInUsers = useMemo<AggregatedSignedInUser[]>(() => {
     const map = new Map<string, AggregatedSignedInUser>();
 
@@ -436,7 +564,9 @@ export function ChromeBrowsersView({
         displayName: profile.displayName || email || 'Chrome Profile',
         source: 'Live Managed Profile',
         affiliated: typeof profile.affiliated === 'boolean' ? profile.affiliated : null,
+        orgUnitPath: '/',
         machineName: profile.osInfo?.deviceModel || 'Managed Chrome Endpoint',
+        deviceId: profile.profilePermanentId || profile.profileId || key,
         osLabel:
           [profile.osInfo?.osName, profile.osInfo?.osVersion].filter(Boolean).join(' ') || '—',
         browserVersion: profile.browserInfo?.browserVersion || '—',
@@ -456,7 +586,9 @@ export function ChromeBrowsersView({
           displayName: email.split('@')[0] || email,
           source: row.sourceLabel,
           affiliated: true,
+          orgUnitPath: row.orgUnitPath,
           machineName: row.machineName,
+          deviceId: row.deviceId,
           osLabel: row.osLabel,
           browserVersion: row.chromeVersion,
           lastActivity: row.lastActivity,
@@ -466,31 +598,6 @@ export function ChromeBrowsersView({
 
     return Array.from(map.values());
   }, [liveProfiles, unifiedBrowsers]);
-
-  const filteredBrowsers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return unifiedBrowsers;
-    return unifiedBrowsers.filter(
-      (b) =>
-        b.machineName.toLowerCase().includes(q) ||
-        b.deviceId.toLowerCase().includes(q) ||
-        b.osLabel.toLowerCase().includes(q) ||
-        b.orgUnitPath.toLowerCase().includes(q) ||
-        b.signedInEmails.join(' ').toLowerCase().includes(q)
-    );
-  }, [unifiedBrowsers, search]);
-
-  const filteredUsers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return signedInUsers;
-    return signedInUsers.filter(
-      (u) =>
-        u.email.toLowerCase().includes(q) ||
-        u.displayName.toLowerCase().includes(q) ||
-        u.machineName.toLowerCase().includes(q) ||
-        u.osLabel.toLowerCase().includes(q)
-    );
-  }, [signedInUsers, search]);
 
   const uniqueSignedInCount = useMemo(() => {
     const set = new Set<string>();
@@ -502,151 +609,1036 @@ export function ChromeBrowsersView({
     return set.size;
   }, [signedInUsers]);
 
+  const multiDeviceUserCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of signedInUsers) {
+      if (!u.email || u.email === 'Unmanaged / Local Profile') continue;
+      const k = u.email.toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    let total = 0;
+    for (const c of counts.values()) {
+      if (c > 1) total += 1;
+    }
+    return total;
+  }, [signedInUsers]);
+
+  useEffect(() => {
+    onFleetCountsChange?.({
+      browsers: unifiedBrowsers.length,
+      users: uniqueSignedInCount,
+    });
+  }, [unifiedBrowsers.length, uniqueSignedInCount, onFleetCountsChange]);
+
+  const orgUnits = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of unifiedBrowsers) {
+      const ou = b.orgUnitPath || '/';
+      counts.set(ou, (counts.get(ou) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [unifiedBrowsers]);
+
+  const filteredBrowsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return unifiedBrowsers.filter((b) => {
+      if (selectedOu !== 'ALL' && (b.orgUnitPath || '/') !== selectedOu) return false;
+      if (selectedSource !== 'ALL' && b.sourceLabel !== selectedSource) return false;
+      if (onlySignedIn && b.signedInEmails.length === 0) return false;
+      if (onlyLocked && !lockStateByDeviceId.map.get(b.deviceId)) return false;
+      if (!q) return true;
+      return (
+        b.machineName.toLowerCase().includes(q) ||
+        b.deviceId.toLowerCase().includes(q) ||
+        b.osLabel.toLowerCase().includes(q) ||
+        b.orgUnitPath.toLowerCase().includes(q) ||
+        b.signedInEmails.join(' ').toLowerCase().includes(q)
+      );
+    });
+  }, [unifiedBrowsers, search, selectedOu, selectedSource, onlySignedIn, onlyLocked, lockStateByDeviceId]);
+
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return signedInUsers.filter((u) => {
+      if (affiliationFilter === 'affiliated' && u.affiliated !== true) return false;
+      if (affiliationFilter === 'unaffiliated' && u.affiliated !== false) return false;
+      if (!q) return true;
+      return (
+        u.email.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q) ||
+        u.machineName.toLowerCase().includes(q) ||
+        u.osLabel.toLowerCase().includes(q) ||
+        u.orgUnitPath.toLowerCase().includes(q)
+      );
+    });
+  }, [signedInUsers, search, affiliationFilter]);
+
+  const selectedBrowsers = useMemo(
+    () => filteredBrowsers.filter((b) => selectedKeys.has(b.key)),
+    [filteredBrowsers, selectedKeys]
+  );
+
+  const focusedBrowser = useMemo(
+    () => unifiedBrowsers.find((b) => b.key === focusedBrowserKey) ?? null,
+    [unifiedBrowsers, focusedBrowserKey]
+  );
+
+  const toggleSelectBrowser = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (selectedBrowsers.length === filteredBrowsers.length && filteredBrowsers.length > 0) {
+      setSelectedKeys(new Set());
+    } else {
+      setSelectedKeys(new Set(filteredBrowsers.map((b) => b.key)));
+    }
+  };
+
+  const dispatchCommand = useCallback(
+    async (
+      targets: UnifiedBrowserEntry[],
+      type: ChromeCommandType,
+      payloadText = ''
+    ) => {
+      if (!user || targets.length === 0) return;
+      setDispatchingCommand(true);
+      setFeedback(null);
+      try {
+        const idToken = await user.getIdToken();
+        const deviceIds = targets.map((t) => t.deviceId);
+        const created = await sendChromeCommands(idToken, deviceIds, type, payloadText);
+        setRemoteCommands((prev) => [...created.reverse(), ...prev].slice(0, 150));
+
+        const auditActionMap: Record<ChromeCommandType, AuditAction> = {
+          lock: 'Lock',
+          unlock: 'Unlock',
+          sync: 'Sync',
+          message: 'Policy Update',
+          launch_url: 'App Push',
+        };
+        const label =
+          targets.length === 1
+            ? targets[0].machineName
+            : `${targets.length} Chrome browsers`;
+        const summaryNotes =
+          type === 'message'
+            ? `Queued Chrome message: ${payloadText}`
+            : type === 'launch_url'
+            ? `Queued Chrome URL launch: ${payloadText}`
+            : type === 'lock'
+            ? `Queued Chrome lock directive for ${label}.`
+            : type === 'unlock'
+            ? `Queued Chrome unlock directive for ${label}.`
+            : `Requested Chrome telemetry check-in for ${label}.`;
+
+        await logChromeManagementAction(ownerId, actorEmail, {
+          deviceId: targets.length === 1 ? targets[0].deviceId : '',
+          deviceName: targets.length === 1 ? targets[0].machineName : 'Chrome Fleet',
+          action: auditActionMap[type],
+          targetLabel: label,
+          notes: summaryNotes,
+          status: 'Dispatched',
+        });
+
+        setFeedback({
+          type: 'ok',
+          text:
+            type === 'lock'
+              ? `Lock queued for ${label}.`
+              : type === 'unlock'
+              ? `Unlock queued for ${label}.`
+              : type === 'message'
+              ? `Message queued for ${label}.`
+              : type === 'launch_url'
+              ? `URL launch queued for ${label}.`
+              : `Check-in requested for ${label}.`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to send Chrome command.';
+        setFeedback({ type: 'err', text: msg });
+        throw err;
+      } finally {
+        setDispatchingCommand(false);
+      }
+    },
+    [user, ownerId, actorEmail]
+  );
+
+  const openMessageFor = (targets: UnifiedBrowserEntry[]) => {
+    if (targets.length === 0) return;
+    setCommandTargets(targets);
+    setShowMessageModal(true);
+  };
+
+  const openLaunchUrlFor = (targets: UnifiedBrowserEntry[]) => {
+    if (targets.length === 0) return;
+    setCommandTargets(targets);
+    setShowLaunchUrlModal(true);
+  };
+
+  const handleDeleteRecord = async (firestoreId: string) => {
+    await deleteChromeBrowserRecord(firestoreId);
+    setFocusedBrowserKey(null);
+    setFeedback({ type: 'ok', text: 'Removed Chrome browser record.' });
+  };
+
+  const gridColumnsClass =
+    thumbSize === 'compact'
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
+      : thumbSize === 'large'
+      ? 'grid-cols-1 md:grid-cols-2'
+      : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3';
+
   const totalExtensions = useMemo(
     () => unifiedBrowsers.reduce((acc, b) => acc + b.extensionCount, 0),
     [unifiedBrowsers]
   );
 
+  const lockedCount = useMemo(
+    () => unifiedBrowsers.filter((b) => lockStateByDeviceId.map.get(b.deviceId)).length,
+    [unifiedBrowsers, lockStateByDeviceId]
+  );
+
+  const targetSummaryLabel =
+    commandTargets.length === 1
+      ? commandTargets[0].machineName
+      : `${commandTargets.length} selected browsers`;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Enrolled Chrome Browsers &amp; Signed-In Users
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Auto-sync enrolled Chrome browsers and signed-in Google profiles using PWX Global&apos;s free self-hosted Chrome agent extension.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => void refreshExtensionFleetOnly()}
-            disabled={syncingExtension}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncingExtension ? 'animate-spin' : ''}`} />
-            <span>{syncingExtension ? 'Syncing...' : 'Sync Now'}</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            onChange={handleCsvUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import CSV</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowManualForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Chrome Browser</span>
-          </button>
-        </div>
-      </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        onChange={handleCsvUpload}
+        className="hidden"
+      />
 
-      {/* Summary Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-        <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Enrolled Browsers</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
-            {unifiedBrowsers.length}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">Tracked Chrome installations</p>
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-4 ${
+            feedback.type === 'ok'
+              ? 'bg-green-50 border-green-200 text-green-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+          role="status"
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-current opacity-70 hover:opacity-100 text-xs font-semibold shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
-        <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Signed-In Users</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
-            {uniqueSignedInCount}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">Unique Google accounts active</p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Browser Sessions</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
-            {signedInUsers.length}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">User-to-browser mappings</p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Reported Extensions</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
-            {totalExtensions}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">Across enrolled machines</p>
-        </div>
-      </div>
+      )}
 
-      {/* Zero-Fee Self-Hosted Chrome Extension Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Puzzle className="w-5 h-5 text-green-800 mt-0.5 shrink-0" />
-            <div className="space-y-1">
-              <h2 className="text-sm font-bold text-slate-900">
-                Free Self-Hosted Chrome Extension Sync ($0 — No Chrome Web Store Fee, 1 Project)
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
-                This app hosts your signed <span className="font-mono">.crx</span> extension and update feed directly so Google never charges a $5 Chrome Web Store fee and you never need a second Google Cloud project. It automatically reports machine OS, Chrome version, installed extensions, and the signed-in Chrome user email every 5 minutes.
+      {/* =================================================================== */}
+      {/* MODE 1: LIVE CHROME CONSOLE (Senso.cloud-inspired Thumbnail & List) */}
+      {/* =================================================================== */}
+      {mode === 'console' && (
+        <>
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Live Chrome Console
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1.5 tabular-nums">
+                <span>
+                  <strong className="font-semibold text-slate-900">{unifiedBrowsers.length}</strong>{' '}
+                  managed browser{unifiedBrowsers.length === 1 ? '' : 's'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="font-semibold text-slate-900">{uniqueSignedInCount}</strong>{' '}
+                  signed-in user{uniqueSignedInCount === 1 ? '' : 's'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="font-semibold text-slate-900">{orgUnits.length || 0}</strong>{' '}
+                  org unit{orgUnits.length === 1 ? '' : 's'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="font-semibold text-slate-900">{totalExtensions}</strong>{' '}
+                  extensions
+                </span>
+                {lockedCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-red-700 font-semibold">{lockedCount} locked</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refreshExtensionFleetOnly()}
+                disabled={syncingExtension}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingExtension ? 'animate-spin' : ''}`} />
+                <span>{syncingExtension ? 'Syncing...' : 'Sync Now'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowManualModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Browser</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Senso-style Command Modules Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleSelectAllFiltered}
+                disabled={filteredBrowsers.length === 0}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {selectedBrowsers.length > 0 && selectedBrowsers.length === filteredBrowsers.length
+                  ? 'Clear Selection'
+                  : 'Select All'}
+              </button>
+
+              <span className="text-xs text-slate-500 tabular-nums px-1 whitespace-nowrap">
+                {selectedBrowsers.length} selected
+              </span>
+
+              <div className="h-5 w-px bg-slate-200 hidden sm:block" aria-hidden="true" />
+
+              <button
+                type="button"
+                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                onClick={() => void dispatchCommand(selectedBrowsers, 'lock')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                onClick={() => void dispatchCommand(selectedBrowsers, 'unlock')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Unlock</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                onClick={() => openMessageFor(selectedBrowsers)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Message</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                onClick={() => openLaunchUrlFor(selectedBrowsers)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Launch URL</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                onClick={() => void dispatchCommand(selectedBrowsers, 'sync')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Check-in</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {displayMode === 'grid' && (
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg" role="group" aria-label="Thumbnail size">
+                  {(['compact', 'standard', 'large'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setThumbSize(sz)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors whitespace-nowrap shrink-0 ${
+                        thumbSize === sz
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg" role="group" aria-label="View layout">
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('grid')}
+                  aria-label="Thumbnail grid view"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    displayMode === 'grid'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Thumbnails</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('list')}
+                  aria-label="List table view"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    displayMode === 'list'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>List</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Groups Layout */}
+          <div className="flex flex-col xl:flex-row gap-6 items-start">
+            {/* Groups / Org Units Filter Column */}
+            <div className="w-full xl:w-52 shrink-0 space-y-5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter users or devices..."
+                  aria-label="Search Chrome fleet"
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-green-800/20 focus:border-green-800"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <p className="px-2 text-xs font-semibold text-slate-500">Org Units / Groups</p>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOu('ALL')}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                    selectedOu === 'ALL'
+                      ? 'bg-slate-200/75 text-slate-900'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span>All Groups</span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {unifiedBrowsers.length}
+                  </span>
+                </button>
+                {orgUnits.map(([ou, count]) => (
+                  <button
+                    key={ou}
+                    type="button"
+                    onClick={() => setSelectedOu(ou)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                      selectedOu === ou
+                        ? 'bg-slate-200/75 text-slate-900'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="font-mono truncate">{ou}</span>
+                    <span className="font-mono tabular-nums text-slate-500 shrink-0">{count}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <label htmlFor="pwx-source-filter" className="block px-2 text-xs font-semibold text-slate-500">
+                  Source
+                </label>
+                <select
+                  id="pwx-source-filter"
+                  value={selectedSource}
+                  onChange={(e) => setSelectedSource(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                >
+                  <option value="ALL">All Sources</option>
+                  <option value="Chrome Extension">Chrome Extension</option>
+                  <option value="Live Google Admin">Live Google Admin</option>
+                  <option value="Google Admin CSV">Google Admin CSV</option>
+                  <option value="Manual Entry">Manual Entry</option>
+                </select>
+
+                <label className="flex items-center gap-2 px-2 pt-1 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={onlySignedIn}
+                    onChange={(e) => setOnlySignedIn(e.target.checked)}
+                    className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                  />
+                  <span>With signed-in user</span>
+                </label>
+
+                <label className="flex items-center gap-2 px-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={onlyLocked}
+                    onChange={(e) => setOnlyLocked(e.target.checked)}
+                    className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                  />
+                  <span>Locked only</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Thumbnail Grid or List Viewport */}
+            <div className="flex-1 min-w-0 w-full">
+              {loading ? (
+                <div className={`grid ${gridColumnsClass} gap-4`}>
+                  {[1, 2, 3, 4, 5, 6].map((idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden animate-pulse"
+                    >
+                      <div className="h-9 bg-slate-100 border-b border-slate-200" />
+                      <div className="h-40 bg-slate-200/70" />
+                      <div className="h-8 bg-white" />
+                    </div>
+                  ))}
+                </div>
+              ) : filteredBrowsers.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-xl py-16 px-6 text-center space-y-4">
+                  <Globe className="w-7 h-7 text-slate-400 mx-auto" />
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-semibold text-slate-900">
+                      {unifiedBrowsers.length === 0
+                        ? 'No managed Chrome browsers connected yet'
+                        : 'No browsers match your current filters'}
+                    </h2>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                      Deploy the PWX Global Chrome extension through Google Workspace Admin to stream enrolled browsers and logged-in user profiles here automatically, or connect Google Admin API directly.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onNavigateMode('extension')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900"
+                    >
+                      <Puzzle className="w-3.5 h-3.5" />
+                      <span>Open Extension Config</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectDefault()}
+                      disabled={signingIn}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Connect Google Admin</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualModal(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Browser</span>
+                    </button>
+                  </div>
+                </div>
+              ) : displayMode === 'grid' ? (
+                <div className={`grid ${gridColumnsClass} gap-4`}>
+                  {filteredBrowsers.map((browser) => {
+                    const isSelected = selectedKeys.has(browser.key);
+                    const isLocked = Boolean(lockStateByDeviceId.map.get(browser.deviceId));
+                    const primaryUser = browser.signedInEmails[0] || '';
+                    const lastNote = lockStateByDeviceId.noteMap.get(browser.deviceId);
+                    const viewportHeight =
+                      thumbSize === 'compact'
+                        ? 'min-h-[132px]'
+                        : thumbSize === 'large'
+                        ? 'min-h-[220px]'
+                        : 'min-h-[168px]';
+
+                    return (
+                      <article
+                        key={browser.key}
+                        className={`bg-white border rounded-xl overflow-hidden transition-colors flex flex-col ${
+                          isSelected
+                            ? 'border-green-800 ring-1 ring-green-800/30'
+                            : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {/* Browser Card Header */}
+                        <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectBrowser(browser.key)}
+                              aria-label={`Select ${browser.machineName}`}
+                              className="rounded border-slate-300 text-green-800 focus:ring-green-800 shrink-0"
+                            />
+                            <span className="text-xs font-semibold text-slate-900 truncate">
+                              {browser.machineName}
+                            </span>
+                          </label>
+                          <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                            v{browser.chromeVersion}
+                          </span>
+                        </div>
+
+                        {/* Clickable Thumbnail Viewport */}
+                        <button
+                          type="button"
+                          onClick={() => setFocusedBrowserKey(browser.key)}
+                          className={`w-full text-left flex-1 ${viewportHeight} bg-slate-900 text-white p-4 flex flex-col justify-between transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-500`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                            <span className="truncate">{browser.osLabel}</span>
+                            <span className={isLocked ? 'text-red-300 font-semibold shrink-0' : 'text-green-300 shrink-0'}>
+                              {isLocked ? 'Locked' : 'Active'}
+                            </span>
+                          </div>
+
+                          {isLocked ? (
+                            <div className="py-3 flex flex-col items-center justify-center text-center gap-1.5">
+                              <Lock className="w-6 h-6 text-red-300" />
+                              <span className="text-xs font-semibold text-red-100">
+                                Browser Locked
+                              </span>
+                            </div>
+                          ) : primaryUser ? (
+                            <div className="py-2 flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-lg bg-green-900/80 border border-green-500/40 flex items-center justify-center text-xs font-bold text-green-100 shrink-0">
+                                {getInitials(primaryUser)}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {primaryUser}
+                                </p>
+                                {browser.signedInEmails.length > 1 && (
+                                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                                    +{browser.signedInEmails.length - 1} more account
+                                    {browser.signedInEmails.length - 1 === 1 ? '' : 's'}
+                                  </p>
+                                )}
+                                {lastNote && (
+                                  <p className="text-xs text-green-300/90 truncate mt-0.5">
+                                    {lastNote}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="py-2 text-xs text-slate-400">
+                              No signed-in Google account reported
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 text-xs font-mono text-slate-400 tabular-nums">
+                            <span>{browser.extensionCount} ext · {browser.policyCount} pol</span>
+                            <span className="truncate">{browser.lastActivity}</span>
+                          </div>
+                        </button>
+
+                        {/* Quiet Metadata Footer */}
+                        <div className="px-3 py-2 bg-white border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="truncate">
+                            {browser.sourceLabel} · <span className="font-mono">{browser.orgUnitPath}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFocusedBrowserKey(browser.key)}
+                            className="font-semibold text-green-800 hover:text-green-950 whitespace-nowrap shrink-0"
+                          >
+                            Focus
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                          <th className="py-2.5 px-3 w-10">
+                            <input
+                              type="checkbox"
+                              checked={
+                                filteredBrowsers.length > 0 &&
+                                selectedBrowsers.length === filteredBrowsers.length
+                              }
+                              onChange={toggleSelectAllFiltered}
+                              aria-label="Select all browsers"
+                              className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                            />
+                          </th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Browser / ID</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Signed-In Users</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">OS &amp; Chrome</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">OU / Source</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">State</th>
+                          <th className="py-2.5 px-4 text-right whitespace-nowrap">Last Activity</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {filteredBrowsers.map((browser) => {
+                          const isSelected = selectedKeys.has(browser.key);
+                          const isLocked = Boolean(lockStateByDeviceId.map.get(browser.deviceId));
+                          return (
+                            <tr
+                              key={browser.key}
+                              className={`h-11 transition-colors ${
+                                isSelected ? 'bg-green-50/60' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <td className="py-2 px-3">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleSelectBrowser(browser.key)}
+                                  aria-label={`Select ${browser.machineName}`}
+                                  className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                                />
+                              </td>
+                              <td className="py-2 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setFocusedBrowserKey(browser.key)}
+                                  className="text-left group"
+                                >
+                                  <div className="font-semibold text-slate-900 group-hover:text-green-800">
+                                    {browser.machineName}
+                                  </div>
+                                  <div className="font-mono text-slate-500">
+                                    {browser.deviceId.slice(0, 18)}
+                                  </div>
+                                </button>
+                              </td>
+                              <td className="py-2 px-3 max-w-xs truncate text-slate-800">
+                                {browser.signedInEmails.length > 0
+                                  ? browser.signedInEmails.join(' · ')
+                                  : 'No user reported'}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap text-slate-700">
+                                {browser.osLabel}{' '}
+                                <span className="text-slate-300" aria-hidden="true">·</span>{' '}
+                                <span className="font-mono tabular-nums">{browser.chromeVersion}</span>
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap text-slate-600">
+                                <span className="font-mono">{browser.orgUnitPath}</span>{' '}
+                                <span className="text-slate-300" aria-hidden="true">·</span>{' '}
+                                {browser.sourceLabel}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap font-semibold">
+                                <span className={isLocked ? 'text-red-700' : 'text-green-800'}>
+                                  {isLocked ? 'Locked' : 'Active'}
+                                </span>
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                                {browser.lastActivity}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODE 2: LOGGED-IN USERS & MANAGED PROFILES                          */}
+      {/* =================================================================== */}
+      {mode === 'users' && (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Logged-In Users &amp; Managed Profiles
+              </h1>
+              <p className="text-sm text-slate-500 mt-1">
+                Directory of every signed-in Google Workspace account and Chrome profile reporting from the extension or Google Admin API.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refreshExtensionFleetOnly()}
+                disabled={syncingExtension}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingExtension ? 'animate-spin' : ''}`} />
+                <span>Refresh Users</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateMode('console')}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 whitespace-nowrap"
+              >
+                Open Live Console
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500">Unique Users</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                {uniqueSignedInCount}
+              </p>
+            </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500">Managed Profiles</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                {liveProfiles.length}
+              </p>
+            </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500">Active Sessions</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                {signedInUsers.length}
+              </p>
+            </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500">Multi-Browser Users</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                {multiDeviceUserCount}
               </p>
             </div>
           </div>
 
-          {extensionSetup && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search user email, display name, machine, or OU..."
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-green-800/20 focus:border-green-800"
+              />
+            </div>
+
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
+              {(['all', 'affiliated', 'unaffiliated'] as const).map((aff) => (
+                <button
+                  key={aff}
+                  type="button"
+                  onClick={() => setAffiliationFilter(aff)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md capitalize transition-colors whitespace-nowrap shrink-0 ${
+                    affiliationFilter === aff
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {aff}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {filteredUsers.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2">
+                <UserCheck className="w-6 h-6 text-slate-400 mx-auto" />
+                <p className="text-sm font-semibold text-slate-900">
+                  {signedInUsers.length === 0
+                    ? 'No signed-in Chrome users or profiles reported yet'
+                    : 'No users match your current filter'}
+                </p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Connect Google Workspace Admin or deploy the Chrome Extension to populate managed user profiles automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                      <th className="py-2.5 px-4 whitespace-nowrap">User / Profile</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Source &amp; Affiliation</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Browser / OS</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Chrome</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Last Activity</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredUsers.map((u) => {
+                      const matchingBrowser = unifiedBrowsers.find((b) => b.deviceId === u.deviceId);
+                      return (
+                        <tr key={u.key} className="h-12 hover:bg-slate-50">
+                          <td className="py-2.5 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-7 h-7 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center font-semibold text-slate-700 shrink-0">
+                                {getInitials(u.email)}
+                              </div>
+                              <div>
+                                <div className="font-semibold text-slate-900">{u.email}</div>
+                                <div className="text-slate-500">{u.displayName}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4 whitespace-nowrap">
+                            <span className="text-slate-800">{u.source}</span>
+                            {u.affiliated !== null && (
+                              <>
+                                <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
+                                <span className={u.affiliated ? 'text-green-800 font-semibold' : 'text-slate-500'}>
+                                  {u.affiliated ? 'Affiliated' : 'Unaffiliated'}
+                                </span>
+                              </>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <div className="font-medium text-slate-900">{u.machineName}</div>
+                            <div className="text-slate-500">{u.osLabel}</div>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                            {u.browserVersion}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                            {u.lastActivity}
+                          </td>
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            {matchingBrowser ? (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openMessageFor([matchingBrowser])}
+                                  className="font-semibold text-slate-700 hover:text-slate-900"
+                                >
+                                  Message
+                                </button>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFocusedBrowserKey(matchingBrowser.key);
+                                  }}
+                                  className="font-semibold text-green-800 hover:text-green-950"
+                                >
+                                  Inspect
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODE 3: GOOGLE WORKSPACE CHROME EXTENSION & ADMIN API CONFIG        */}
+      {/* =================================================================== */}
+      {mode === 'extension' && (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Google Workspace Chrome Extension
+              </h1>
+              <p className="text-sm text-slate-500 mt-1">
+                Force-install the PWX Global Fleet Agent across your Google Workspace OUs with zero Chrome Web Store fees, or connect the Google Admin API directly.
+              </p>
+            </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={extensionSetup.zipDownloadUrl}
-                download="pwx-global-fleet-agent.zip"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap"
+              {extensionSetup && (
+                <>
+                  <a
+                    href={extensionSetup.zipDownloadUrl}
+                    download="pwx-global-fleet-agent.zip"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download .zip (Unpacked)</span>
+                  </a>
+                  <a
+                    href={extensionSetup.hostingPackDownloadUrl}
+                    download="pwx-global-fleet-agent-hosting.zip"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Hosting Pack (.crx + xml)</span>
+                  </a>
+                </>
+              )}
+            </div>
+          </div>
+
+          {setupError && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-800" role="alert">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{setupError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadExtensionSetupAndFleet()}
+                className="px-3 py-1.5 text-xs font-semibold text-red-900 bg-white border border-red-300 rounded-md hover:bg-red-100 whitespace-nowrap shrink-0"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download .zip (Load Unpacked)</span>
-              </a>
-              <a
-                href={extensionSetup.hostingPackDownloadUrl}
-                download="pwx-global-fleet-agent-hosting.zip"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Hosting Pack (.zip with .crx)</span>
-              </a>
+                Retry Setup
+              </button>
             </div>
           )}
-        </div>
 
-        {extensionSetup?.mode === 'static' && (
-          <div className="px-3.5 py-2.5 bg-green-50 border border-green-200 rounded-lg text-xs text-green-900">
-            Hosted directly in your site&apos;s <span className="font-mono">/chrome-extension/</span> folder (no <span className="font-mono">blob:</span> URLs). Once you re-publish, <span className="font-mono">{extensionSetup.customUpdateUrl}</span> and the signed <span className="font-mono">.crx</span> are live automatically for Google Admin Force-Install.
-          </div>
-        )}
-
-        {setupError && (
-          <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-800" role="alert">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{setupError}</span>
+          {/* Extension Distribution Card */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="space-y-1">
+              <h2 className="text-sm font-bold text-slate-900">
+                Agent Extension v1.0.3 — Google Admin Force-Install
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
+                Reports machine OS, Chrome build, installed extension count, and signed-in Google Workspace profile emails every 5 minutes, and polls queued remote commands (Lock, Unlock, Send Message, Launch URL, Check-in) using Manifest V3 permissions (<span className="font-mono">identity</span>, <span className="font-mono">identity.email</span>, <span className="font-mono">alarms</span>, <span className="font-mono">storage</span>, <span className="font-mono">management</span>, <span className="font-mono">tabs</span>, <span className="font-mono">notifications</span>).
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadExtensionSetupAndFleet()}
-              className="px-3 py-1.5 text-xs font-semibold text-red-900 bg-white border border-red-300 rounded-md hover:bg-red-100 whitespace-nowrap shrink-0"
-            >
-              Retry Setup
-            </button>
-          </div>
-        )}
 
-        {extensionSetup && (
-          <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-end gap-3">
               <div className="flex-1">
                 <label
@@ -693,89 +1685,100 @@ export function ChromeBrowsersView({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-700">Extension ID</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('extId', extensionSetup.extensionId)}
-                    className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100"
-                  >
-                    {copiedField === 'extId' ? (
-                      <>
-                        <Check className="w-3 h-3 text-green-700" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy ID</span>
-                      </>
-                    )}
-                  </button>
+            {extensionSetup && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-200 text-xs">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">Extension ID</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('extId', extensionSetup.extensionId)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200"
+                    >
+                      {copiedField === 'extId' ? (
+                        <>
+                          <Check className="w-3 h-3 text-green-800" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="font-mono text-slate-900 break-all bg-slate-50 px-3 py-2 rounded-lg">
+                    {extensionSetup.extensionId}
+                  </p>
                 </div>
-                <p className="font-mono text-slate-900 break-all">{extensionSetup.extensionId}</p>
-              </div>
 
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-700">
-                    Google Admin Custom Update URL ($0 Force-Install)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('updateUrl', extensionSetup.customUpdateUrl)}
-                    className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100"
-                  >
-                    {copiedField === 'updateUrl' ? (
-                      <>
-                        <Check className="w-3 h-3 text-green-700" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy URL</span>
-                      </>
-                    )}
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">Custom Update URL</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy('updateUrl', extensionSetup.customUpdateUrl)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200"
+                    >
+                      {copiedField === 'updateUrl' ? (
+                        <>
+                          <Check className="w-3 h-3 text-green-800" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="font-mono text-slate-900 break-all bg-slate-50 px-3 py-2 rounded-lg">
+                    {extensionSetup.customUpdateUrl}
+                  </p>
                 </div>
-                <p className="font-mono text-slate-900 break-all line-clamp-2">
-                  {extensionSetup.customUpdateUrl}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-3 border-t border-slate-200 text-xs text-slate-600 leading-relaxed">
+              <div>
+                <h3 className="font-semibold text-slate-900 mb-1.5">
+                  01. Force-Install via Google Workspace Admin
+                </h3>
+                <p>
+                  Open <span className="font-mono">admin.google.com</span> → Devices → Chrome → Apps &amp; extensions → Users &amp; browsers. Target a user OU (so live user profiles report accurately), click Add Chrome app or extension by ID, select <span className="font-semibold text-slate-900">From a custom URL</span>, paste the Extension ID and Custom Update URL above, and set policy to <span className="font-semibold text-slate-900">Force install</span>.
                 </p>
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-600">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                <p className="font-semibold text-slate-900">Option A: Force-Install Across Fleet via Google Admin ($0)</p>
-                <p className="mt-1 leading-relaxed">
-                  Re-publish this app so <span className="font-mono">pwx-global-fleet-agent.crx</span> and <span className="font-mono">update.xml</span> go live automatically at <span className="font-mono">/chrome-extension/</span>. Then in Google Admin &rarr; Devices &rarr; Chrome &rarr; Apps &amp; extensions &rarr; click <span className="font-semibold">+</span> &rarr; Add by ID &rarr; <span className="font-semibold">From a custom URL</span> &rarr; paste Extension ID + Custom Update URL &rarr; <span className="font-semibold">Force install</span>.
-                </p>
-              </div>
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                <p className="font-semibold text-slate-900">Option B: Instant Test on This Computer ($0)</p>
-                <p className="mt-1 leading-relaxed">
-                  Click <span className="font-semibold">Download .zip (Load Unpacked)</span> above, unzip it, open <span className="font-mono">chrome://extensions</span>, enable <span className="font-semibold">Developer mode</span>, and click <span className="font-semibold">Load unpacked</span>—your browser syncs here immediately.
+              <div>
+                <h3 className="font-semibold text-slate-900 mb-1.5">
+                  02. Quick Local Test in Chrome
+                </h3>
+                <p>
+                  Click <span className="font-semibold text-slate-900">Download .zip (Unpacked)</span> above, extract the folder, open <span className="font-mono">chrome://extensions</span>, turn on Developer mode, and choose Load unpacked. Your signed-in browser checks in to the Live Console immediately.
                 </p>
               </div>
             </div>
           </div>
-        )}
 
-        {/* Secondary Optional Google Admin API Section (Collapsed by Default) */}
-        <details className="pt-2 border-t border-slate-200 text-xs">
-          <summary className="cursor-pointer font-semibold text-slate-500 hover:text-slate-800 select-none">
-            Optional: Connect directly via Google Cloud Admin API instead of the Chrome extension
-          </summary>
-          <div className="mt-4 space-y-4">
+          {/* Direct Google Workspace Admin API Integration */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-bold text-slate-900">
+                Direct Google Workspace Admin API Connection
+              </h2>
+              <p className="text-xs text-slate-600 max-w-3xl">
+                Pull all enrolled Chrome browsers and Chrome Management User Profiles directly from Google Workspace using read-only OAuth scopes. Tokens stay in memory only.
+              </p>
+            </div>
+
             {apiNotice && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-xs text-amber-900" role="alert">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{apiNotice}</span>
               </div>
             )}
+
             <div className="flex flex-wrap items-center gap-3">
               <GoogleSignInButton
                 label="Connect Google Workspace Admin"
@@ -790,24 +1793,31 @@ export function ChromeBrowsersView({
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  <span>Refresh API</span>
+                  <span>Sync Admin API</span>
                 </button>
               )}
               {needsReauth && (
-                <span className="text-amber-800 font-medium">Session expired—reconnect above.</span>
+                <span className="text-xs text-amber-800 font-medium">
+                  Session expired — reconnect above.
+                </span>
               )}
+              {liveBrowsers.length > 0 || liveProfiles.length > 0 ? (
+                <span className="text-xs text-green-800 font-medium tabular-nums">
+                  Loaded {liveBrowsers.length} browsers · {liveProfiles.length} managed profiles
+                </span>
+              ) : null}
             </div>
 
             <form
               onSubmit={handleConnectWithCustomClientId}
-              className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3"
+              className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 pt-3 border-t border-slate-200"
             >
               <div className="flex-1">
                 <label
                   htmlFor="pwx-oauth-client-id"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Custom Google Web OAuth Client ID (e.g. from pwxglobal-518019)
+                  Custom Google Web OAuth Client ID (optional)
                 </label>
                 <input
                   id="pwx-oauth-client-id"
@@ -832,437 +1842,110 @@ export function ChromeBrowsersView({
               </p>
             )}
           </div>
-        </details>
-      </div>
 
-      {importFeedback && (
-        <div
-          className={`px-4 py-2.5 rounded-lg border text-xs font-medium ${
-            importFeedback.type === 'ok'
-              ? 'bg-green-50 border-green-200 text-green-800'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}
-          role="status"
-        >
-          {importFeedback.text}
-        </div>
-      )}
-
-      {showManualForm && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">
-              Register Chrome Browser &amp; Signed-In Users
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowManualForm(false)}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <form onSubmit={handleCreateManual} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Machine Name</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="SALES-WIN-012"
-                  value={machineName}
-                  onChange={(e) => setMachineName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">OS Platform</label>
-                <select
-                  value={osPlatform}
-                  onChange={(e) => setOsPlatform(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                >
-                  <option value="Windows">Windows</option>
-                  <option value="macOS">macOS</option>
-                  <option value="Linux">Linux</option>
-                  <option value="ChromeOS">ChromeOS</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Chrome Version</label>
-                <input
-                  type="text"
-                  value={chromeVersion}
-                  onChange={(e) => setChromeVersion(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Org Unit</label>
-                <input
-                  type="text"
-                  value={orgUnitPath}
-                  onChange={(e) => setOrgUnitPath(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
+          {/* Extension Command Queue Feed */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
+              <h2 className="text-sm font-bold text-slate-900">Extension Command Queue</h2>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {remoteCommands.length} recent
+              </span>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">OS Version</label>
-                <input
-                  type="text"
-                  value={osVersion}
-                  onChange={(e) => setOsVersion(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                />
+            {remoteCommands.length === 0 ? (
+              <div className="py-10 px-6 text-center text-xs text-slate-500">
+                Commands dispatched from the Live Chrome Console appear here until picked up by each browser&apos;s extension heartbeat.
               </div>
-              <div className="md:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Signed-In Chrome User Emails (comma-separated)
-                </label>
-                <input
-                  type="text"
-                  placeholder="alex@pwxglobal.com, support@pwxglobal.com"
-                  value={signedInUsersInput}
-                  onChange={(e) => setSignedInUsersInput(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setShowManualForm(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submittingManual}
-                className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-60"
-              >
-                {submittingManual ? 'Saving...' : 'Save Browser'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Search & View Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search machine name, signed-in user email, OS, or OU..."
-            aria-label="Search Chrome fleet"
-            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-green-800/20 focus:border-green-800"
-          />
-        </div>
-
-        <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setSubTab('browsers')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'browsers'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Enrolled Browsers ({unifiedBrowsers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('users')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'users'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Signed-In Chrome Users ({signedInUsers.length})
-          </button>
-        </div>
-      </div>
-
-      {/* Data Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {loading ? (
-          <div className="divide-y divide-slate-100">
-            {[1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="h-12 px-5 flex items-center gap-6 animate-pulse">
-                <div className="h-3.5 w-36 bg-slate-200 rounded" />
-                <div className="h-3.5 w-44 bg-slate-100 rounded" />
-                <div className="h-3.5 w-28 bg-slate-100 rounded ml-auto" />
-              </div>
-            ))}
-          </div>
-        ) : subTab === 'browsers' ? (
-          filteredBrowsers.length === 0 ? (
-            <div className="py-16 px-6 text-center space-y-2">
-              <Globe className="w-6 h-6 text-slate-400 mx-auto" />
-              <p className="text-sm font-semibold text-slate-900">
-                {unifiedBrowsers.length === 0
-                  ? 'No enrolled Chrome browsers synced yet'
-                  : 'No Chrome browsers match your search'}
-              </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Install or force-deploy the free PWX Global Fleet Agent above and enrolled browsers will appear here automatically.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                    <th className="py-2.5 px-4 whitespace-nowrap">Machine &amp; Device ID</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">OS &amp; Chrome Build</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Signed-In Users</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Source / OU</th>
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Last Activity</th>
-                    <th className="py-2.5 px-3 w-8" aria-label="Details" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredBrowsers.map((browser) => (
-                    <tr
-                      key={browser.key}
-                      onClick={() => setSelectedBrowser(browser)}
-                      className="h-12 hover:bg-slate-50/90 cursor-pointer transition-colors"
-                    >
-                      <td className="py-2.5 px-4">
-                        <div className="font-semibold text-slate-900">{browser.machineName}</div>
-                        <div className="font-mono text-xs text-slate-500">
-                          {browser.deviceId.slice(0, 18)}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <span className="text-slate-900">{browser.osLabel}</span>
-                        <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
-                        <span className="font-mono text-xs text-slate-600 tabular-nums">
-                          Chrome {browser.chromeVersion}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 max-w-xs truncate">
-                        {browser.signedInEmails.length > 0 ? (
-                          <span className="font-medium text-slate-900">
-                            {browser.signedInEmails.join(' · ')}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">No signed-in user reported</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        <span>{browser.sourceLabel}</span>
-                        <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
-                        <span className="font-mono">{browser.orgUnitPath}</span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                        {browser.lastActivity}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <ChevronRight className="w-4 h-4 text-slate-400 inline-block" />
-                      </td>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-500">
+                      <th className="py-2.5 px-4 whitespace-nowrap">Command</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Target Device ID</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Payload</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Created</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
-        ) : filteredUsers.length === 0 ? (
-          <div className="py-16 px-6 text-center space-y-2">
-            <p className="text-sm font-semibold text-slate-900">
-              {signedInUsers.length === 0
-                ? 'No signed-in Chrome users synced yet'
-                : 'No Chrome users match your search'}
-            </p>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Once the free PWX Global Fleet Agent runs in Chrome, signed-in Google accounts appear here automatically.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Signed-In User</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Source &amp; Affiliation</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Endpoint &amp; OS</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Chrome Version</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Last Activity</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredUsers.map((u) => (
-                  <tr key={u.key} className="h-12 hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-2">
-                        <UserCheck className="w-4 h-4 text-green-800 shrink-0" />
-                        <div>
-                          <div className="font-semibold text-slate-900">{u.email}</div>
-                          <div className="text-xs text-slate-500">{u.displayName}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-xs whitespace-nowrap">
-                      <span className="font-medium text-slate-800">{u.source}</span>
-                      {u.affiliated !== null && (
-                        <>
-                          <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
-                          <span
-                            className={
-                              u.affiliated ? 'text-green-700 font-semibold' : 'text-slate-500'
-                            }
-                          >
-                            {u.affiliated ? 'Affiliated' : 'Unaffiliated'}
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {remoteCommands.slice(0, 20).map((cmd) => (
+                      <tr key={cmd.id} className="h-10 hover:bg-slate-50">
+                        <td className="py-2 px-4 font-semibold text-slate-900 capitalize whitespace-nowrap">
+                          {cmd.type.replace('_', ' ')}
+                        </td>
+                        <td className="py-2 px-4 font-mono text-slate-600 whitespace-nowrap">
+                          {cmd.deviceId}
+                        </td>
+                        <td className="py-2 px-4 text-slate-700 max-w-xs truncate">
+                          {cmd.payloadText || '—'}
+                        </td>
+                        <td className="py-2 px-4 whitespace-nowrap font-semibold">
+                          <span className={cmd.status === 'delivered' ? 'text-green-800' : 'text-amber-700'}>
+                            {cmd.status === 'delivered' ? 'Delivered' : 'Queued'}
                           </span>
-                        </>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs text-slate-700">
-                      <div className="font-medium text-slate-900">{u.machineName}</div>
-                      <div className="text-slate-500">{u.osLabel}</div>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                      {u.browserVersion}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                      {u.lastActivity}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Browser Inspector Slide-Over */}
-      {selectedBrowser && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/35"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Inspect ${selectedBrowser.machineName}`}
-        >
-          <div className="w-full max-w-lg bg-white h-full border-l border-slate-200 flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-900 truncate">
-                  {selectedBrowser.machineName}
-                </h2>
-                <p className="font-mono text-xs text-slate-500 truncate mt-0.5">
-                  {selectedBrowser.deviceId} · {selectedBrowser.sourceLabel}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {selectedBrowser.firestoreId && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const id = selectedBrowser.firestoreId;
-                      if (!id) return;
-                      await deleteChromeBrowserRecord(id);
-                      setSelectedBrowser(null);
-                    }}
-                    aria-label="Remove Chrome browser record"
-                    className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedBrowser(null)}
-                  aria-label="Close browser details"
-                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-              <dl className="grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <dt className="text-xs text-slate-500">Operating System</dt>
-                  <dd className="font-medium text-slate-900 mt-0.5">{selectedBrowser.osLabel}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-500">Chrome Version</dt>
-                  <dd className="font-mono text-xs text-slate-800 mt-1">
-                    {selectedBrowser.chromeVersion}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-500">Org Unit Path</dt>
-                  <dd className="font-mono text-xs text-slate-800 mt-1">
-                    {selectedBrowser.orgUnitPath}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-500">Policies &amp; Extensions</dt>
-                  <dd className="font-mono text-xs text-slate-800 tabular-nums mt-1">
-                    {selectedBrowser.policyCount} policies · {selectedBrowser.extensionCount} extensions
-                  </dd>
-                </div>
-              </dl>
-
-              <hr className="border-slate-200" />
-
-              <section className="space-y-2.5">
-                <h3 className="text-xs font-semibold text-slate-500">
-                  Signed-In / Recent Chrome Users
-                </h3>
-                {selectedBrowser.signedInEmails.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    No signed-in Chrome users reported for this browser.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                    {selectedBrowser.signedInEmails.map((email) => (
-                      <div key={email} className="px-3.5 py-2.5 flex items-center justify-between gap-4">
-                        <span className="text-xs font-semibold text-slate-900">{email}</span>
-                        <span className="text-xs text-slate-500">Signed-In Chrome User</span>
-                      </div>
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                          {formatIsoDate(cmd.createdAtIso)}
+                        </td>
+                      </tr>
                     ))}
-                  </div>
-                )}
-              </section>
-
-              {selectedBrowser.rawLive?.browsers && selectedBrowser.rawLive.browsers.length > 0 && (
-                <section className="space-y-2.5">
-                  <h3 className="text-xs font-semibold text-slate-500">
-                    Browser Channels &amp; Profiles
-                  </h3>
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                    {selectedBrowser.rawLive.browsers.map((inst, idx) => (
-                      <div key={idx} className="p-3.5 space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-slate-900 font-mono">
-                            Chrome {inst.browserVersion || '—'}
-                          </span>
-                          <span className="text-slate-500">{inst.channel || 'STABLE'}</span>
-                        </div>
-                        {inst.executablePath && (
-                          <p className="font-mono text-xs text-slate-500 truncate">
-                            {inst.executablePath}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-        </div>
+        </>
       )}
+
+      {/* Modals */}
+      <ChromeBrowserFocusModal
+        browser={focusedBrowser}
+        locked={Boolean(focusedBrowser && lockStateByDeviceId.map.get(focusedBrowser.deviceId))}
+        lastActionNote={
+          focusedBrowser ? lockStateByDeviceId.noteMap.get(focusedBrowser.deviceId) : undefined
+        }
+        remoteCommands={remoteCommands}
+        auditCommands={auditCommands}
+        busy={dispatchingCommand}
+        onClose={() => setFocusedBrowserKey(null)}
+        onLockToggle={(b, shouldLock) => void dispatchCommand([b], shouldLock ? 'lock' : 'unlock')}
+        onOpenMessage={(b) => openMessageFor([b])}
+        onOpenLaunchUrl={(b) => openLaunchUrlFor([b])}
+        onSync={(b) => void dispatchCommand([b], 'sync')}
+        onSaveSnapshot={(b) =>
+          downloadSnapshotPng(b, Boolean(lockStateByDeviceId.map.get(b.deviceId)))
+        }
+        onDeleteRecord={(id) => void handleDeleteRecord(id)}
+      />
+
+      <SendMessageModal
+        open={showMessageModal}
+        targetCount={commandTargets.length}
+        targetLabel={targetSummaryLabel}
+        sending={dispatchingCommand}
+        onClose={() => setShowMessageModal(false)}
+        onSubmit={async (msg) => {
+          await dispatchCommand(commandTargets, 'message', msg);
+        }}
+      />
+
+      <LaunchUrlModal
+        open={showLaunchUrlModal}
+        targetCount={commandTargets.length}
+        targetLabel={targetSummaryLabel}
+        sending={dispatchingCommand}
+        onClose={() => setShowLaunchUrlModal(false)}
+        onSubmit={async (url) => {
+          await dispatchCommand(commandTargets, 'launch_url', url);
+        }}
+      />
+
+      <AddManualBrowserModal
+        open={showManualModal}
+        submitting={submittingManual}
+        onClose={() => setShowManualModal(false)}
+        onSubmit={handleCreateManual}
+      />
     </div>
   );
 }

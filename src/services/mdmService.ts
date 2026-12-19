@@ -1177,4 +1177,33 @@ export async function upsertSyncedChromeBrowsers(
   }
 }
 
+export async function logChromeManagementAction(
+  ownerId: string,
+  actorEmail: string,
+  input: {
+    deviceId: string;
+    deviceName: string;
+    action: AuditAction;
+    targetLabel: string;
+    notes: string;
+    status?: 'Completed' | 'Dispatched' | 'Failed';
+  }
+): Promise<void> {
+  try {
+    await addDoc(collection(db, 'auditCommands'), {
+      ownerId,
+      deviceId: sanitizeText(input.deviceId, 128),
+      deviceName: sanitizeText(input.deviceName || 'Chrome Browser', 80) || 'Chrome Browser',
+      action: input.action,
+      targetLabel: sanitizeText(input.targetLabel || 'Chrome Fleet', 120) || 'Chrome Fleet',
+      actorEmail: sanitizeText(actorEmail, MDM_LIMITS.emailMax),
+      status: input.status || 'Dispatched',
+      notes: sanitizeText(input.notes, MDM_LIMITS.notesMax),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'auditCommands');
+  }
+}
+
 
