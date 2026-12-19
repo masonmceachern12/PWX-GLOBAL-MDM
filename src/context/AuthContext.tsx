@@ -108,7 +108,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return accessToken;
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Sign-in could not be completed.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Sign-in blocked because "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError(msg);
       }
       return null;

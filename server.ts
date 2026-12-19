@@ -48,8 +48,10 @@ interface DirectoryBrowsersBody extends GoogleApiErrorBody {
 }
 
 interface ChromeProfilesBody extends GoogleApiErrorBody {
+  chromeBrowserProfiles?: unknown[];
   chromeUserProfiles?: unknown[];
   profiles?: unknown[];
+  nextPageToken?: string;
 }
 
 function formatGoogleApiError(status: number, rawMessage?: string): string {
@@ -345,13 +347,46 @@ async function startServer() {
       Authorization: `Bearer ${token}`,
     };
 
-    const [browsersOutcome, profilesOutcome] = await Promise.allSettled([
+    const fetchAllManagedProfiles = async (): Promise<{
+      profiles: unknown[];
+      error: string | null;
+      needsReauth: boolean;
+    }> => {
+      const collected: unknown[] = [];
+      let pageToken: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        const params = new URLSearchParams({ pageSize: '100' });
+        if (pageToken) params.set('pageToken', pageToken);
+        const upstream = await fetch(
+          `https://chromemanagement.googleapis.com/v1/customers/my_customer/profiles?${params.toString()}`,
+          { headers }
+        );
+        const data = (await upstream.json().catch(() => ({}))) as ChromeProfilesBody;
+        if (!upstream.ok) {
+          return {
+            profiles: collected,
+            error: formatGoogleApiError(upstream.status, data.error?.message),
+            needsReauth: upstream.status === 401,
+          };
+        }
+        const batch = Array.isArray(data.chromeBrowserProfiles)
+          ? data.chromeBrowserProfiles
+          : Array.isArray(data.chromeUserProfiles)
+          ? data.chromeUserProfiles
+          : Array.isArray(data.profiles)
+          ? data.profiles
+          : [];
+        collected.push(...batch);
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
+      }
+      return { profiles: collected, error: null, needsReauth: false };
+    };
+
+    const [profilesOutcome, browsersOutcome] = await Promise.allSettled([
+      fetchAllManagedProfiles(),
       fetch(
         'https://admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromebrowsers?projection=FULL&maxResults=100',
-        { headers }
-      ),
-      fetch(
-        'https://chromemanagement.googleapis.com/v1/customers/my_customer/profiles?pageSize=100',
         { headers }
       ),
     ]);
@@ -362,11 +397,22 @@ async function startServer() {
     let profilesError: string | null = null;
     let needsReauth = false;
 
+    if (profilesOutcome.status === 'fulfilled') {
+      profiles = profilesOutcome.value.profiles;
+      profilesError = profilesOutcome.value.error;
+      if (profilesOutcome.value.needsReauth) needsReauth = true;
+    } else {
+      profilesError =
+        profilesOutcome.reason instanceof Error
+          ? profilesOutcome.reason.message
+          : 'Unable to reach Chrome Management Profiles API.';
+    }
+
     if (browsersOutcome.status === 'fulfilled') {
       const upstream = browsersOutcome.value;
       const data = (await upstream.json().catch(() => ({}))) as DirectoryBrowsersBody;
       if (!upstream.ok) {
-        if (upstream.status === 401) needsReauth = true;
+        if (upstream.status === 401 && !profiles.length) needsReauth = true;
         browsersError = formatGoogleApiError(upstream.status, data.error?.message);
       } else {
         browsers = Array.isArray(data.browsers) ? data.browsers : [];
@@ -376,26 +422,6 @@ async function startServer() {
         browsersOutcome.reason instanceof Error
           ? browsersOutcome.reason.message
           : 'Unable to reach Admin SDK Chrome Browsers API.';
-    }
-
-    if (profilesOutcome.status === 'fulfilled') {
-      const upstream = profilesOutcome.value;
-      const data = (await upstream.json().catch(() => ({}))) as ChromeProfilesBody;
-      if (!upstream.ok) {
-        if (upstream.status === 401) needsReauth = true;
-        profilesError = formatGoogleApiError(upstream.status, data.error?.message);
-      } else {
-        profiles = Array.isArray(data.chromeUserProfiles)
-          ? data.chromeUserProfiles
-          : Array.isArray(data.profiles)
-          ? data.profiles
-          : [];
-      }
-    } else {
-      profilesError =
-        profilesOutcome.reason instanceof Error
-          ? profilesOutcome.reason.message
-          : 'Unable to reach Chrome Management Profiles API.';
     }
 
     res.json({

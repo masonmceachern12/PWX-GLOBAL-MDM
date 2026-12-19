@@ -250,7 +250,7 @@ export default function App() {
     id: SectionTab;
     label: string;
   }> = [
-    { id: 'chrome-console', label: 'Live Console' },
+    { id: 'chrome-console', label: 'Managed Profiles' },
     { id: 'chrome-users', label: 'Users' },
     { id: 'chrome-extension', label: 'Extension' },
     { id: 'devices', label: 'Devices' },
@@ -263,8 +263,8 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
   }> = [
-    { id: 'chrome-console', label: 'Live Console', icon: LayoutGrid, count: chromeCounts.browsers },
-    { id: 'chrome-users', label: 'Users & Profiles', icon: Users, count: chromeCounts.users },
+    { id: 'chrome-console', label: 'Managed Profiles', icon: LayoutGrid, count: chromeCounts.browsers },
+    { id: 'chrome-users', label: 'Users & Accounts', icon: Users, count: chromeCounts.users },
     { id: 'chrome-extension', label: 'Extension Config', icon: Puzzle },
   ];
 

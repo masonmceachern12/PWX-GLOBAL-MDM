@@ -200,14 +200,31 @@ export interface ChromeBrowserDevice {
   recentUsers?: ChromeBrowserRecentUser[];
 }
 
+export interface ChromeProfileReportingData {
+  browserVersion?: string;
+  osVersion?: string;
+  osName?: string;
+  browserExecutablePath?: string;
+  extensionCount?: number;
+  installedExtensions?: unknown[];
+  profileExtensions?: unknown[];
+  browserChannel?: string;
+  [key: string]: unknown;
+}
+
 export interface ChromeManagedProfile {
   name: string;
   profilePermanentId?: string;
   profileId?: string;
   displayName?: string;
+  userEmail?: string;
   chromeSignedInUserEmail?: string;
   profileType?: string;
+  identityProvider?: string;
   affiliated?: boolean;
+  affiliationState?: string;
+  policyCount?: number | string;
+  osPlatformType?: string;
   lastSyncTime?: string;
   lastActivityTime?: string;
   lastPolicySyncTime?: string;
@@ -222,6 +239,7 @@ export interface ChromeManagedProfile {
     channel?: string;
     executablePath?: string;
   };
+  reportingData?: ChromeProfileReportingData | ChromeProfileReportingData[];
 }
 
 export interface ChromeBrowserRecord {

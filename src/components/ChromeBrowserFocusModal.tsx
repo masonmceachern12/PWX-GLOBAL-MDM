@@ -11,11 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatIsoDate, type ChromeRemoteCommand } from '../services/chromeAdminService';
-import type { AuditCommand, ChromeBrowserDevice } from '../types/mdm';
+import type { AuditCommand, ChromeBrowserDevice, ChromeManagedProfile } from '../types/mdm';
 
 export interface UnifiedBrowserEntry {
   key: string;
   firestoreId?: string;
+  entryKind: 'profile' | 'browser';
+  isManagedProfile: boolean;
   deviceId: string;
   machineName: string;
   osLabel: string;
@@ -25,8 +27,16 @@ export interface UnifiedBrowserEntry {
   policyCount: number;
   extensionCount: number;
   lastActivity: string;
-  sourceLabel: 'Live Google Admin' | 'Google Admin CSV' | 'Manual Entry' | 'Chrome Extension';
+  affiliationLabel?: string;
+  identityProvider?: string;
+  sourceLabel:
+    | 'Managed Profile'
+    | 'Live Google Admin'
+    | 'Google Admin CSV'
+    | 'Manual Entry'
+    | 'Chrome Extension';
   rawLive?: ChromeBrowserDevice;
+  rawProfile?: ChromeManagedProfile;
 }
 
 interface ChromeBrowserFocusModalProps {
@@ -93,12 +103,22 @@ export function ChromeBrowserFocusModal({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <span>{browser.sourceLabel}</span>
+              {browser.affiliationLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-slate-700">{browser.affiliationLabel}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="font-mono">{browser.orgUnitPath}</span>
-              <span aria-hidden="true">·</span>
-              <span className={locked ? 'text-red-700 font-semibold' : 'text-green-800 font-semibold'}>
-                {locked ? 'Locked' : 'Active'}
-              </span>
+              {!browser.isManagedProfile && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={locked ? 'text-red-700 font-semibold' : 'text-green-800 font-semibold'}>
+                    {locked ? 'Locked' : 'Active'}
+                  </span>
+                </>
+              )}
             </div>
             <h2 className="text-lg font-bold text-slate-900 truncate mt-0.5">
               {browser.machineName}
@@ -130,49 +150,59 @@ export function ChromeBrowserFocusModal({
 
         {/* Action Toolbar */}
         <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onLockToggle(browser, !locked)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-              locked
-                ? 'bg-green-800 text-white hover:bg-green-900'
-                : 'bg-red-700 text-white hover:bg-red-800'
-            }`}
-          >
-            {locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-            <span>{locked ? 'Unlock Browser' : 'Lock Browser'}</span>
-          </button>
+          {!browser.isManagedProfile && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onLockToggle(browser, !locked)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                  locked
+                    ? 'bg-green-800 text-white hover:bg-green-900'
+                    : 'bg-red-700 text-white hover:bg-red-800'
+                }`}
+              >
+                {locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{locked ? 'Unlock Browser' : 'Lock Browser'}</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onOpenMessage(browser)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Send Message</span>
-          </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenMessage(browser)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Send Message</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onOpenLaunchUrl(browser)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Launch URL</span>
-          </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenLaunchUrl(browser)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Launch URL</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onSync(browser)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Request Check-in</span>
-          </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onSync(browser)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Request Check-in</span>
+              </button>
+            </>
+          )}
+
+          {browser.isManagedProfile && (
+            <span className="text-xs text-slate-600">
+              Google Workspace Managed Profile · Read-only Chrome Management telemetry
+            </span>
+          )}
 
           <button
             type="button"
@@ -245,12 +275,28 @@ export function ChromeBrowserFocusModal({
           {/* Metadata & Signed-In Users */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="space-y-3">
-              <h3 className="text-xs font-semibold text-slate-500">Endpoint Details</h3>
+              <h3 className="text-xs font-semibold text-slate-500">
+                {browser.isManagedProfile ? 'Profile Details' : 'Endpoint Details'}
+              </h3>
               <dl className="divide-y divide-slate-100 border-t border-b border-slate-200 text-xs">
                 <div className="py-2.5 flex justify-between gap-4">
-                  <dt className="text-slate-500">Device ID</dt>
+                  <dt className="text-slate-500">
+                    {browser.isManagedProfile ? 'Profile Permanent ID' : 'Device ID'}
+                  </dt>
                   <dd className="font-mono text-slate-900 text-right break-all">{browser.deviceId}</dd>
                 </div>
+                {browser.affiliationLabel && (
+                  <div className="py-2.5 flex justify-between gap-4">
+                    <dt className="text-slate-500">Affiliation State</dt>
+                    <dd className="font-medium text-slate-900 text-right">{browser.affiliationLabel}</dd>
+                  </div>
+                )}
+                {browser.identityProvider && (
+                  <div className="py-2.5 flex justify-between gap-4">
+                    <dt className="text-slate-500">Identity Provider</dt>
+                    <dd className="font-mono text-slate-900 text-right">{browser.identityProvider}</dd>
+                  </div>
+                )}
                 <div className="py-2.5 flex justify-between gap-4">
                   <dt className="text-slate-500">Operating System</dt>
                   <dd className="font-medium text-slate-900 text-right">{browser.osLabel}</dd>

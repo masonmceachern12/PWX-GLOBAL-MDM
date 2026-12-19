@@ -21,6 +21,15 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  extractProfileAffiliation,
+  extractProfileBrowserVersion,
+  extractProfileDisplayName,
+  extractProfileEmail,
+  extractProfileExtensionCount,
+  extractProfileId,
+  extractProfileLastActivityIso,
+  extractProfileOsLabel,
+  extractProfilePolicyCount,
   fetchChromeCommands,
   fetchChromeExtensionSetup,
   fetchChromeFleet,
@@ -63,6 +72,7 @@ export type ChromeConsoleMode = 'console' | 'users' | 'extension';
 type DisplayMode = 'grid' | 'list';
 type ThumbSize = 'compact' | 'standard' | 'large';
 type AffiliationFilter = 'all' | 'affiliated' | 'unaffiliated';
+type FleetScopeFilter = 'managed-profiles' | 'all';
 
 const CLIENT_ID_STORAGE_KEY = 'pwx_chrome_oauth_client_id';
 const DEFAULT_HOSTING_ORIGIN = 'https://pwx-global-md.powerxedits7567.workers.dev';
@@ -196,6 +206,7 @@ export function ChromeBrowsersView({
   const [search, setSearch] = useState('');
   const [displayMode, setDisplayMode] = useState<DisplayMode>('grid');
   const [thumbSize, setThumbSize] = useState<ThumbSize>('standard');
+  const [fleetScope, setFleetScope] = useState<FleetScopeFilter>('managed-profiles');
   const [selectedOu, setSelectedOu] = useState<string>('ALL');
   const [selectedSource, setSelectedSource] = useState<string>('ALL');
   const [onlySignedIn, setOnlySignedIn] = useState(false);
@@ -215,6 +226,7 @@ export function ChromeBrowsersView({
   const [setupError, setSetupError] = useState<string | null>(null);
   const [syncingExtension, setSyncingExtension] = useState(false);
 
+  const [profilesError, setProfilesError] = useState<string | null>(null);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
 
@@ -354,17 +366,19 @@ export function ChromeBrowsersView({
   const loadChromeFleet = useCallback(
     async (token: string) => {
       setLoading(true);
+      setProfilesError(null);
       setApiNotice(null);
       setNeedsReauth(false);
       try {
         const result = await fetchChromeFleet(token);
         setLiveBrowsers(result.browsers);
         setLiveProfiles(result.profiles);
+        setProfilesError(result.profilesError);
         if (result.needsReauth) {
           setNeedsReauth(true);
           clearGoogleAccessToken();
         } else if (result.browsersError || result.profilesError) {
-          const combined = [result.browsersError, result.profilesError].filter(Boolean).join(' · ');
+          const combined = [result.profilesError, result.browsersError].filter(Boolean).join(' · ');
           setApiNotice(combined);
         }
       } finally {
@@ -373,6 +387,14 @@ export function ChromeBrowsersView({
     },
     [clearGoogleAccessToken]
   );
+
+  const handleSyncAll = useCallback(async () => {
+    const tasks: Promise<unknown>[] = [refreshExtensionFleetOnly()];
+    if (googleAccessToken) {
+      tasks.push(loadChromeFleet(googleAccessToken));
+    }
+    await Promise.allSettled(tasks);
+  }, [googleAccessToken, loadChromeFleet, refreshExtensionFleetOnly]);
 
   useEffect(() => {
     if (googleAccessToken) {
@@ -463,10 +485,39 @@ export function ChromeBrowsersView({
     const rows: UnifiedBrowserEntry[] = [];
     const seenDeviceIds = new Set<string>();
 
+    // First: Google Workspace Managed Chrome Profiles (primary source)
+    for (const profile of liveProfiles) {
+      const profileId = extractProfileId(profile);
+      const email = extractProfileEmail(profile);
+      const displayName = extractProfileDisplayName(profile);
+      const aff = extractProfileAffiliation(profile);
+      rows.push({
+        key: `profile-${profileId}`,
+        entryKind: 'profile',
+        isManagedProfile: true,
+        deviceId: profileId,
+        machineName: displayName,
+        osLabel: extractProfileOsLabel(profile),
+        chromeVersion: extractProfileBrowserVersion(profile),
+        orgUnitPath: '/',
+        signedInEmails: email ? [email] : [],
+        policyCount: extractProfilePolicyCount(profile),
+        extensionCount: extractProfileExtensionCount(profile),
+        lastActivity: formatIsoDate(extractProfileLastActivityIso(profile)),
+        affiliationLabel: aff.label,
+        identityProvider: profile.identityProvider || undefined,
+        sourceLabel: 'Managed Profile',
+        rawProfile: profile,
+      });
+    }
+
+    // Secondary / optional: Browser-level devices (shown only when scope = "All Reported")
     for (const b of liveBrowsers) {
       seenDeviceIds.add(b.deviceId);
       rows.push({
         key: `live-${b.deviceId}`,
+        entryKind: 'browser',
+        isManagedProfile: false,
         deviceId: b.deviceId,
         machineName: b.machineName || 'Unnamed Machine',
         osLabel: [b.osPlatform, b.osVersion].filter(Boolean).join(' ') || 'Unknown OS',
@@ -492,6 +543,8 @@ export function ChromeBrowsersView({
       rows.push({
         key: `db-${s.id}`,
         firestoreId: s.id,
+        entryKind: 'browser',
+        isManagedProfile: false,
         deviceId: s.deviceId,
         machineName: s.machineName,
         osLabel: [s.osPlatform, s.osVersion].filter(Boolean).join(' ') || 'Unknown OS',
@@ -513,6 +566,8 @@ export function ChromeBrowsersView({
         .filter((part) => part.includes('@'));
       rows.push({
         key: `ext-${ext.deviceId}`,
+        entryKind: 'browser',
+        isManagedProfile: false,
         deviceId: ext.deviceId,
         machineName: ext.machineName,
         osLabel: [ext.osPlatform, ext.osVersion].filter(Boolean).join(' ') || 'Unknown OS',
@@ -527,7 +582,19 @@ export function ChromeBrowsersView({
     }
 
     return rows;
-  }, [liveBrowsers, savedBrowsers, extensionFleet]);
+  }, [liveProfiles, liveBrowsers, savedBrowsers, extensionFleet]);
+
+  const scopedEntries = useMemo(() => {
+    if (fleetScope === 'managed-profiles') {
+      return unifiedBrowsers.filter((b) => b.isManagedProfile);
+    }
+    return unifiedBrowsers;
+  }, [unifiedBrowsers, fleetScope]);
+
+  const managedProfileCount = useMemo(
+    () => unifiedBrowsers.filter((b) => b.isManagedProfile).length,
+    [unifiedBrowsers]
+  );
 
   const lockStateByDeviceId = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -555,28 +622,28 @@ export function ChromeBrowsersView({
     const map = new Map<string, AggregatedSignedInUser>();
 
     for (const profile of liveProfiles) {
-      const email = profile.chromeSignedInUserEmail || '';
-      const key = profile.profilePermanentId || profile.name || email;
+      const email = extractProfileEmail(profile);
+      const profileId = extractProfileId(profile);
+      const aff = extractProfileAffiliation(profile);
+      const key = profileId || profile.name || email;
       if (!key) continue;
       map.set(key, {
         key,
-        email: email || 'Unmanaged / Local Profile',
-        displayName: profile.displayName || email || 'Chrome Profile',
-        source: 'Live Managed Profile',
-        affiliated: typeof profile.affiliated === 'boolean' ? profile.affiliated : null,
+        email: email || 'No Workspace email reported',
+        displayName: extractProfileDisplayName(profile),
+        source: aff.label,
+        affiliated: aff.isAffiliated,
         orgUnitPath: '/',
-        machineName: profile.osInfo?.deviceModel || 'Managed Chrome Endpoint',
-        deviceId: profile.profilePermanentId || profile.profileId || key,
-        osLabel:
-          [profile.osInfo?.osName, profile.osInfo?.osVersion].filter(Boolean).join(' ') || '—',
-        browserVersion: profile.browserInfo?.browserVersion || '—',
-        lastActivity: formatIsoDate(
-          profile.lastActivityTime || profile.lastSyncTime || profile.lastStatusReportTime
-        ),
+        machineName: profile.osInfo?.deviceModel || 'Managed Chrome Profile',
+        deviceId: profileId,
+        osLabel: extractProfileOsLabel(profile),
+        browserVersion: extractProfileBrowserVersion(profile),
+        lastActivity: formatIsoDate(extractProfileLastActivityIso(profile)),
       });
     }
 
     for (const row of unifiedBrowsers) {
+      if (row.isManagedProfile) continue;
       for (const email of row.signedInEmails) {
         const key = `${email.toLowerCase()}::${row.deviceId}`;
         if (map.has(key)) continue;
@@ -602,7 +669,7 @@ export function ChromeBrowsersView({
   const uniqueSignedInCount = useMemo(() => {
     const set = new Set<string>();
     for (const u of signedInUsers) {
-      if (u.email && u.email !== 'Unmanaged / Local Profile') {
+      if (u.email && u.email !== 'No Workspace email reported' && u.email.includes('@')) {
         set.add(u.email.toLowerCase());
       }
     }
@@ -612,7 +679,7 @@ export function ChromeBrowsersView({
   const multiDeviceUserCount = useMemo(() => {
     const counts = new Map<string, number>();
     for (const u of signedInUsers) {
-      if (!u.email || u.email === 'Unmanaged / Local Profile') continue;
+      if (!u.email || u.email === 'No Workspace email reported') continue;
       const k = u.email.toLowerCase();
       counts.set(k, (counts.get(k) || 0) + 1);
     }
@@ -625,23 +692,23 @@ export function ChromeBrowsersView({
 
   useEffect(() => {
     onFleetCountsChange?.({
-      browsers: unifiedBrowsers.length,
+      browsers: managedProfileCount,
       users: uniqueSignedInCount,
     });
-  }, [unifiedBrowsers.length, uniqueSignedInCount, onFleetCountsChange]);
+  }, [managedProfileCount, uniqueSignedInCount, onFleetCountsChange]);
 
   const orgUnits = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const b of unifiedBrowsers) {
+    for (const b of scopedEntries) {
       const ou = b.orgUnitPath || '/';
       counts.set(ou, (counts.get(ou) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [unifiedBrowsers]);
+  }, [scopedEntries]);
 
   const filteredBrowsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return unifiedBrowsers.filter((b) => {
+    return scopedEntries.filter((b) => {
       if (selectedOu !== 'ALL' && (b.orgUnitPath || '/') !== selectedOu) return false;
       if (selectedSource !== 'ALL' && b.sourceLabel !== selectedSource) return false;
       if (onlySignedIn && b.signedInEmails.length === 0) return false;
@@ -652,10 +719,11 @@ export function ChromeBrowsersView({
         b.deviceId.toLowerCase().includes(q) ||
         b.osLabel.toLowerCase().includes(q) ||
         b.orgUnitPath.toLowerCase().includes(q) ||
+        (b.affiliationLabel || '').toLowerCase().includes(q) ||
         b.signedInEmails.join(' ').toLowerCase().includes(q)
       );
     });
-  }, [unifiedBrowsers, search, selectedOu, selectedSource, onlySignedIn, onlyLocked, lockStateByDeviceId]);
+  }, [scopedEntries, search, selectedOu, selectedSource, onlySignedIn, onlyLocked, lockStateByDeviceId]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -796,19 +864,19 @@ export function ChromeBrowsersView({
       : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3';
 
   const totalExtensions = useMemo(
-    () => unifiedBrowsers.reduce((acc, b) => acc + b.extensionCount, 0),
-    [unifiedBrowsers]
+    () => scopedEntries.reduce((acc, b) => acc + b.extensionCount, 0),
+    [scopedEntries]
   );
 
   const lockedCount = useMemo(
-    () => unifiedBrowsers.filter((b) => lockStateByDeviceId.map.get(b.deviceId)).length,
-    [unifiedBrowsers, lockStateByDeviceId]
+    () => scopedEntries.filter((b) => lockStateByDeviceId.map.get(b.deviceId)).length,
+    [scopedEntries, lockStateByDeviceId]
   );
 
   const targetSummaryLabel =
     commandTargets.length === 1
       ? commandTargets[0].machineName
-      : `${commandTargets.length} selected browsers`;
+      : `${commandTargets.length} selected items`;
 
   return (
     <div className="space-y-6">
@@ -842,19 +910,21 @@ export function ChromeBrowsersView({
       )}
 
       {/* =================================================================== */}
-      {/* MODE 1: LIVE CHROME CONSOLE (Senso.cloud-inspired Thumbnail & List) */}
+      {/* MODE 1: MANAGED CHROME PROFILES (Default) & ALL REPORTED SESSIONS   */}
       {/* =================================================================== */}
       {mode === 'console' && (
         <>
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                Live Chrome Console
+                {fleetScope === 'managed-profiles'
+                  ? 'Managed Chrome Profiles'
+                  : 'All Reported Chrome Sessions'}
               </h1>
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1.5 tabular-nums">
                 <span>
-                  <strong className="font-semibold text-slate-900">{unifiedBrowsers.length}</strong>{' '}
-                  managed browser{unifiedBrowsers.length === 1 ? '' : 's'}
+                  <strong className="font-semibold text-slate-900">{managedProfileCount}</strong>{' '}
+                  managed profile{managedProfileCount === 1 ? '' : 's'}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -863,15 +933,10 @@ export function ChromeBrowsersView({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-semibold text-slate-900">{orgUnits.length || 0}</strong>{' '}
-                  org unit{orgUnits.length === 1 ? '' : 's'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
                   <strong className="font-semibold text-slate-900">{totalExtensions}</strong>{' '}
                   extensions
                 </span>
-                {lockedCount > 0 && (
+                {fleetScope === 'all' && lockedCount > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-red-700 font-semibold">{lockedCount} locked</span>
@@ -881,103 +946,196 @@ export function ChromeBrowsersView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!googleAccessToken && (
+                <GoogleSignInButton
+                  label="Connect Google Admin"
+                  loading={signingIn}
+                  onClick={handleConnectDefault}
+                />
+              )}
               <button
                 type="button"
-                onClick={() => void refreshExtensionFleetOnly()}
-                disabled={syncingExtension}
+                onClick={() => void handleSyncAll()}
+                disabled={loading || syncingExtension}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingExtension ? 'animate-spin' : ''}`} />
-                <span>{syncingExtension ? 'Syncing...' : 'Sync Now'}</span>
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loading || syncingExtension ? 'animate-spin' : ''}`}
+                />
+                <span>{loading || syncingExtension ? 'Syncing...' : 'Sync Profiles'}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowManualModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Browser</span>
-              </button>
+              {fleetScope === 'all' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Browser</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Senso-style Command Modules Bar */}
+          {/* Inline Google Workspace Admin Status / Error Notice */}
+          {(!googleAccessToken || profilesError || needsReauth) && (
+            <div
+              className={`p-3.5 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                profilesError
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-white border-slate-200 text-slate-700'
+              }`}
+              role={profilesError ? 'alert' : undefined}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className={`w-4 h-4 mt-0.5 shrink-0 ${
+                    profilesError ? 'text-amber-700' : 'text-slate-400'
+                  }`}
+                />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-slate-900">
+                    {profilesError
+                      ? 'Could not load Google Workspace Managed Profiles'
+                      : needsReauth
+                      ? 'Google Workspace session expired'
+                      : 'Authorize Google Workspace to stream managed Chrome profiles'}
+                  </p>
+                  <p className="text-slate-600">
+                    {profilesError
+                      ? profilesError
+                      : 'Sign in with a Google Workspace Admin account holding the Chrome Management read-only scope. BYOD browsers stay hidden by default.'}
+                  </p>
+                </div>
+              </div>
+              <div className="shrink-0">
+                <GoogleSignInButton
+                  label={profilesError || needsReauth ? 'Reconnect Google Admin' : 'Connect Google Admin'}
+                  loading={signingIn}
+                  onClick={handleConnectDefault}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Scope & Action Toolbar */}
           <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={toggleSelectAllFiltered}
-                disabled={filteredBrowsers.length === 0}
-                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+              <div
+                className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg"
+                role="group"
+                aria-label="Fleet scope"
               >
-                {selectedBrowsers.length > 0 && selectedBrowsers.length === filteredBrowsers.length
-                  ? 'Clear Selection'
-                  : 'Select All'}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFleetScope('managed-profiles');
+                    setSelectedKeys(new Set());
+                    setSelectedSource('ALL');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    fleetScope === 'managed-profiles'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Managed Profiles ({managedProfileCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFleetScope('all');
+                    setSelectedKeys(new Set());
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    fleetScope === 'all'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Reported ({unifiedBrowsers.length})
+                </button>
+              </div>
 
-              <span className="text-xs text-slate-500 tabular-nums px-1 whitespace-nowrap">
-                {selectedBrowsers.length} selected
-              </span>
+              {fleetScope === 'all' && (
+                <>
+                  <div className="h-5 w-px bg-slate-200 hidden sm:block" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllFiltered}
+                    disabled={filteredBrowsers.length === 0}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {selectedBrowsers.length > 0 && selectedBrowsers.length === filteredBrowsers.length
+                      ? 'Clear Selection'
+                      : 'Select All'}
+                  </button>
 
-              <div className="h-5 w-px bg-slate-200 hidden sm:block" aria-hidden="true" />
+                  <span className="text-xs text-slate-500 tabular-nums px-1 whitespace-nowrap">
+                    {selectedBrowsers.length} selected
+                  </span>
 
-              <button
-                type="button"
-                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
-                onClick={() => void dispatchCommand(selectedBrowsers, 'lock')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Lock</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                    onClick={() => void dispatchCommand(selectedBrowsers.filter((b) => !b.isManagedProfile), 'lock')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-800 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Lock</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
-                onClick={() => void dispatchCommand(selectedBrowsers, 'unlock')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>Unlock</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                    onClick={() => void dispatchCommand(selectedBrowsers.filter((b) => !b.isManagedProfile), 'unlock')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
-                onClick={() => openMessageFor(selectedBrowsers)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Message</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                    onClick={() => openMessageFor(selectedBrowsers.filter((b) => !b.isManagedProfile))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Message</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
-                onClick={() => openLaunchUrlFor(selectedBrowsers)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Launch URL</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                    onClick={() => openLaunchUrlFor(selectedBrowsers.filter((b) => !b.isManagedProfile))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Launch URL</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={selectedBrowsers.length === 0 || dispatchingCommand}
-                onClick={() => void dispatchCommand(selectedBrowsers, 'sync')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Check-in</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={selectedBrowsers.length === 0 || dispatchingCommand}
+                    onClick={() => void dispatchCommand(selectedBrowsers.filter((b) => !b.isManagedProfile), 'sync')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Check-in</span>
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1060,7 +1218,7 @@ export function ChromeBrowsersView({
                 >
                   <span>All Groups</span>
                   <span className="font-mono tabular-nums text-slate-500">
-                    {unifiedBrowsers.length}
+                    {scopedEntries.length}
                   </span>
                 </button>
                 {orgUnits.map(([ou, count]) => (
@@ -1081,21 +1239,26 @@ export function ChromeBrowsersView({
               </div>
 
               <div className="space-y-2 pt-2 border-t border-slate-200">
-                <label htmlFor="pwx-source-filter" className="block px-2 text-xs font-semibold text-slate-500">
-                  Source
-                </label>
-                <select
-                  id="pwx-source-filter"
-                  value={selectedSource}
-                  onChange={(e) => setSelectedSource(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
-                >
-                  <option value="ALL">All Sources</option>
-                  <option value="Chrome Extension">Chrome Extension</option>
-                  <option value="Live Google Admin">Live Google Admin</option>
-                  <option value="Google Admin CSV">Google Admin CSV</option>
-                  <option value="Manual Entry">Manual Entry</option>
-                </select>
+                {fleetScope === 'all' && (
+                  <>
+                    <label htmlFor="pwx-source-filter" className="block px-2 text-xs font-semibold text-slate-500">
+                      Source
+                    </label>
+                    <select
+                      id="pwx-source-filter"
+                      value={selectedSource}
+                      onChange={(e) => setSelectedSource(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                    >
+                      <option value="ALL">All Sources</option>
+                      <option value="Managed Profile">Managed Profile</option>
+                      <option value="Chrome Extension">Chrome Extension</option>
+                      <option value="Live Google Admin">Live Google Admin</option>
+                      <option value="Google Admin CSV">Google Admin CSV</option>
+                      <option value="Manual Entry">Manual Entry</option>
+                    </select>
+                  </>
+                )}
 
                 <label className="flex items-center gap-2 px-2 pt-1 text-xs text-slate-700 cursor-pointer">
                   <input
@@ -1104,18 +1267,20 @@ export function ChromeBrowsersView({
                     onChange={(e) => setOnlySignedIn(e.target.checked)}
                     className="rounded border-slate-300 text-green-800 focus:ring-green-800"
                   />
-                  <span>With signed-in user</span>
+                  <span>With email address</span>
                 </label>
 
-                <label className="flex items-center gap-2 px-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={onlyLocked}
-                    onChange={(e) => setOnlyLocked(e.target.checked)}
-                    className="rounded border-slate-300 text-green-800 focus:ring-green-800"
-                  />
-                  <span>Locked only</span>
-                </label>
+                {fleetScope === 'all' && (
+                  <label className="flex items-center gap-2 px-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={onlyLocked}
+                      onChange={(e) => setOnlyLocked(e.target.checked)}
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>Locked only</span>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -1136,42 +1301,49 @@ export function ChromeBrowsersView({
                 </div>
               ) : filteredBrowsers.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-xl py-16 px-6 text-center space-y-4">
-                  <Globe className="w-7 h-7 text-slate-400 mx-auto" />
+                  <Users className="w-7 h-7 text-slate-400 mx-auto" />
                   <div className="space-y-1.5">
                     <h2 className="text-base font-semibold text-slate-900">
-                      {unifiedBrowsers.length === 0
-                        ? 'No managed Chrome browsers connected yet'
-                        : 'No browsers match your current filters'}
+                      {scopedEntries.length === 0
+                        ? fleetScope === 'managed-profiles'
+                          ? googleAccessToken
+                            ? 'No Google Workspace managed profiles returned'
+                            : 'Connect Google Workspace to view managed profiles'
+                          : 'No Chrome sessions connected yet'
+                        : 'No entries match your current filters'}
                     </h2>
                     <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                      Deploy the PWX Global Chrome extension through Google Workspace Admin to stream enrolled browsers and logged-in user profiles here automatically, or connect Google Admin API directly.
+                      {fleetScope === 'managed-profiles'
+                        ? googleAccessToken
+                          ? 'Make sure the Chrome Management API is enabled in your Google Cloud project and users have signed in to a managed Google Workspace Chrome profile.'
+                          : 'BYOD browsers are hidden by default. Connect your Google Workspace Admin account to list every managed Chrome profile reporting policies, OS, and activity.'
+                        : 'Switch to Managed Profiles to focus strictly on Workspace accounts, or deploy the extension to report browser sessions.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    {!googleAccessToken ? (
+                      <GoogleSignInButton
+                        label="Connect Google Admin"
+                        loading={signingIn}
+                        onClick={handleConnectDefault}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncAll()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Sync Profiles Now</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onNavigateMode('extension')}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
                     >
                       <Puzzle className="w-3.5 h-3.5" />
-                      <span>Open Extension Config</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleConnectDefault()}
-                      disabled={signingIn}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
-                    >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Connect Google Admin</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowManualModal(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Browser</span>
+                      <span>Extension &amp; API Setup</span>
                     </button>
                   </div>
                 </div>
@@ -1198,22 +1370,28 @@ export function ChromeBrowsersView({
                             : 'border-slate-200 hover:border-slate-300'
                         }`}
                       >
-                        {/* Browser Card Header */}
+                        {/* Profile / Browser Card Header */}
                         <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 min-w-0 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleSelectBrowser(browser.key)}
-                              aria-label={`Select ${browser.machineName}`}
-                              className="rounded border-slate-300 text-green-800 focus:ring-green-800 shrink-0"
-                            />
+                          {browser.isManagedProfile ? (
                             <span className="text-xs font-semibold text-slate-900 truncate">
                               {browser.machineName}
                             </span>
-                          </label>
+                          ) : (
+                            <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectBrowser(browser.key)}
+                                aria-label={`Select ${browser.machineName}`}
+                                className="rounded border-slate-300 text-green-800 focus:ring-green-800 shrink-0"
+                              />
+                              <span className="text-xs font-semibold text-slate-900 truncate">
+                                {browser.machineName}
+                              </span>
+                            </label>
+                          )}
                           <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                            v{browser.chromeVersion}
+                            {browser.chromeVersion !== '—' ? `v${browser.chromeVersion}` : 'Profile'}
                           </span>
                         </div>
 
@@ -1225,12 +1403,24 @@ export function ChromeBrowsersView({
                         >
                           <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                             <span className="truncate">{browser.osLabel}</span>
-                            <span className={isLocked ? 'text-red-300 font-semibold shrink-0' : 'text-green-300 shrink-0'}>
-                              {isLocked ? 'Locked' : 'Active'}
+                            <span
+                              className={
+                                browser.isManagedProfile
+                                  ? 'text-green-300 shrink-0'
+                                  : isLocked
+                                  ? 'text-red-300 font-semibold shrink-0'
+                                  : 'text-green-300 shrink-0'
+                              }
+                            >
+                              {browser.isManagedProfile
+                                ? browser.affiliationLabel || 'Managed Profile'
+                                : isLocked
+                                ? 'Locked'
+                                : 'Active'}
                             </span>
                           </div>
 
-                          {isLocked ? (
+                          {!browser.isManagedProfile && isLocked ? (
                             <div className="py-3 flex flex-col items-center justify-center text-center gap-1.5">
                               <Lock className="w-6 h-6 text-red-300" />
                               <span className="text-xs font-semibold text-red-100">
@@ -1246,13 +1436,18 @@ export function ChromeBrowsersView({
                                 <p className="text-xs font-semibold text-white truncate">
                                   {primaryUser}
                                 </p>
-                                {browser.signedInEmails.length > 1 && (
+                                {browser.isManagedProfile && browser.identityProvider && (
+                                  <p className="text-xs text-slate-400 truncate mt-0.5 font-mono">
+                                    {browser.identityProvider}
+                                  </p>
+                                )}
+                                {!browser.isManagedProfile && browser.signedInEmails.length > 1 && (
                                   <p className="text-xs text-slate-400 truncate mt-0.5">
                                     +{browser.signedInEmails.length - 1} more account
                                     {browser.signedInEmails.length - 1 === 1 ? '' : 's'}
                                   </p>
                                 )}
-                                {lastNote && (
+                                {!browser.isManagedProfile && lastNote && (
                                   <p className="text-xs text-green-300/90 truncate mt-0.5">
                                     {lastNote}
                                   </p>
@@ -1261,7 +1456,9 @@ export function ChromeBrowsersView({
                             </div>
                           ) : (
                             <div className="py-2 text-xs text-slate-400">
-                              No signed-in Google account reported
+                              {browser.isManagedProfile
+                                ? 'Managed profile without reported email'
+                                : 'No signed-in Google account reported'}
                             </div>
                           )}
 
@@ -1274,14 +1471,19 @@ export function ChromeBrowsersView({
                         {/* Quiet Metadata Footer */}
                         <div className="px-3 py-2 bg-white border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
                           <span className="truncate">
-                            {browser.sourceLabel} · <span className="font-mono">{browser.orgUnitPath}</span>
+                            {browser.sourceLabel}{' '}
+                            {!browser.isManagedProfile && (
+                              <>
+                                · <span className="font-mono">{browser.orgUnitPath}</span>
+                              </>
+                            )}
                           </span>
                           <button
                             type="button"
                             onClick={() => setFocusedBrowserKey(browser.key)}
                             className="font-semibold text-green-800 hover:text-green-950 whitespace-nowrap shrink-0"
                           >
-                            Focus
+                            {browser.isManagedProfile ? 'Inspect' : 'Focus'}
                           </button>
                         </div>
                       </article>
@@ -1294,23 +1496,31 @@ export function ChromeBrowsersView({
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                          <th className="py-2.5 px-3 w-10">
-                            <input
-                              type="checkbox"
-                              checked={
-                                filteredBrowsers.length > 0 &&
-                                selectedBrowsers.length === filteredBrowsers.length
-                              }
-                              onChange={toggleSelectAllFiltered}
-                              aria-label="Select all browsers"
-                              className="rounded border-slate-300 text-green-800 focus:ring-green-800"
-                            />
+                          {fleetScope === 'all' && (
+                            <th className="py-2.5 px-3 w-10">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  filteredBrowsers.length > 0 &&
+                                  selectedBrowsers.length === filteredBrowsers.length
+                                }
+                                onChange={toggleSelectAllFiltered}
+                                aria-label="Select all entries"
+                                className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                              />
+                            </th>
+                          )}
+                          <th className="py-2.5 px-3 whitespace-nowrap">
+                            {fleetScope === 'managed-profiles' ? 'Profile / ID' : 'Entry / ID'}
                           </th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Browser / ID</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Signed-In Users</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">
+                            {fleetScope === 'managed-profiles' ? 'Workspace Email' : 'Signed-In Users'}
+                          </th>
                           <th className="py-2.5 px-3 whitespace-nowrap">OS &amp; Chrome</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">OU / Source</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">State</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Source</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">
+                            {fleetScope === 'managed-profiles' ? 'Affiliation' : 'State'}
+                          </th>
                           <th className="py-2.5 px-4 text-right whitespace-nowrap">Last Activity</th>
                         </tr>
                       </thead>
@@ -1325,15 +1535,19 @@ export function ChromeBrowsersView({
                                 isSelected ? 'bg-green-50/60' : 'hover:bg-slate-50'
                               }`}
                             >
-                              <td className="py-2 px-3">
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => toggleSelectBrowser(browser.key)}
-                                  aria-label={`Select ${browser.machineName}`}
-                                  className="rounded border-slate-300 text-green-800 focus:ring-green-800"
-                                />
-                              </td>
+                              {fleetScope === 'all' && (
+                                <td className="py-2 px-3">
+                                  {!browser.isManagedProfile && (
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      onChange={() => toggleSelectBrowser(browser.key)}
+                                      aria-label={`Select ${browser.machineName}`}
+                                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                                    />
+                                  )}
+                                </td>
+                              )}
                               <td className="py-2 px-3">
                                 <button
                                   type="button"
@@ -1351,7 +1565,7 @@ export function ChromeBrowsersView({
                               <td className="py-2 px-3 max-w-xs truncate text-slate-800">
                                 {browser.signedInEmails.length > 0
                                   ? browser.signedInEmails.join(' · ')
-                                  : 'No user reported'}
+                                  : 'No email reported'}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap text-slate-700">
                                 {browser.osLabel}{' '}
@@ -1359,14 +1573,24 @@ export function ChromeBrowsersView({
                                 <span className="font-mono tabular-nums">{browser.chromeVersion}</span>
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap text-slate-600">
-                                <span className="font-mono">{browser.orgUnitPath}</span>{' '}
-                                <span className="text-slate-300" aria-hidden="true">·</span>{' '}
+                                {!browser.isManagedProfile && (
+                                  <>
+                                    <span className="font-mono">{browser.orgUnitPath}</span>{' '}
+                                    <span className="text-slate-300" aria-hidden="true">·</span>{' '}
+                                  </>
+                                )}
                                 {browser.sourceLabel}
                               </td>
                               <td className="py-2 px-3 whitespace-nowrap font-semibold">
-                                <span className={isLocked ? 'text-red-700' : 'text-green-800'}>
-                                  {isLocked ? 'Locked' : 'Active'}
-                                </span>
+                                {browser.isManagedProfile ? (
+                                  <span className="text-green-800">
+                                    {browser.affiliationLabel || 'Managed Profile'}
+                                  </span>
+                                ) : (
+                                  <span className={isLocked ? 'text-red-700' : 'text-green-800'}>
+                                    {isLocked ? 'Locked' : 'Active'}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
                                 {browser.lastActivity}
@@ -1399,24 +1623,63 @@ export function ChromeBrowsersView({
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {!googleAccessToken && (
+                <GoogleSignInButton
+                  label="Connect Google Admin"
+                  loading={signingIn}
+                  onClick={handleConnectDefault}
+                />
+              )}
               <button
                 type="button"
-                onClick={() => void refreshExtensionFleetOnly()}
-                disabled={syncingExtension}
+                onClick={() => void handleSyncAll()}
+                disabled={loading || syncingExtension}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingExtension ? 'animate-spin' : ''}`} />
-                <span>Refresh Users</span>
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loading || syncingExtension ? 'animate-spin' : ''}`}
+                />
+                <span>{loading || syncingExtension ? 'Syncing...' : 'Refresh Users'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => onNavigateMode('console')}
                 className="px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 whitespace-nowrap"
               >
-                Open Live Console
+                Open Managed Profiles
               </button>
             </div>
           </div>
+
+          {(!googleAccessToken || profilesError || needsReauth) && (
+            <div
+              className={`p-3.5 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                profilesError
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-white border-slate-200 text-slate-700'
+              }`}
+              role={profilesError ? 'alert' : undefined}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className={`w-4 h-4 mt-0.5 shrink-0 ${
+                    profilesError ? 'text-amber-700' : 'text-slate-400'
+                  }`}
+                />
+                <span>
+                  {profilesError ||
+                    (needsReauth
+                      ? 'Your Google Workspace session expired. Reconnect above to load managed profiles.'
+                      : 'Connect Google Workspace Admin to stream live managed Chrome profile accounts.')}
+                </span>
+              </div>
+              <GoogleSignInButton
+                label="Connect Google Admin"
+                loading={signingIn}
+                onClick={handleConnectDefault}
+              />
+            </div>
+          )}
 
           <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             <div className="p-5">
@@ -1518,15 +1781,30 @@ export function ChromeBrowsersView({
                             </div>
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
-                            <span className="text-slate-800">{u.source}</span>
-                            {u.affiliated !== null && (
-                              <>
-                                <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
-                                <span className={u.affiliated ? 'text-green-800 font-semibold' : 'text-slate-500'}>
-                                  {u.affiliated ? 'Affiliated' : 'Unaffiliated'}
-                                </span>
-                              </>
-                            )}
+                            <span
+                              className={
+                                matchingBrowser?.isManagedProfile || u.affiliated
+                                  ? 'text-green-800 font-semibold'
+                                  : 'text-slate-700'
+                              }
+                            >
+                              {u.source}
+                            </span>
+                            {u.affiliated !== null &&
+                              u.source !== 'Affiliated' &&
+                              u.source !== 'Unaffiliated' &&
+                              u.source !== 'Managed Profile' && (
+                                <>
+                                  <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      u.affiliated ? 'text-green-800 font-semibold' : 'text-slate-500'
+                                    }
+                                  >
+                                    {u.affiliated ? 'Affiliated' : 'Unaffiliated'}
+                                  </span>
+                                </>
+                              )}
                           </td>
                           <td className="py-2.5 px-4">
                             <div className="font-medium text-slate-900">{u.machineName}</div>
@@ -1541,14 +1819,18 @@ export function ChromeBrowsersView({
                           <td className="py-2.5 px-4 text-right whitespace-nowrap">
                             {matchingBrowser ? (
                               <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => openMessageFor([matchingBrowser])}
-                                  className="font-semibold text-slate-700 hover:text-slate-900"
-                                >
-                                  Message
-                                </button>
-                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                {!matchingBrowser.isManagedProfile && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openMessageFor([matchingBrowser])}
+                                      className="font-semibold text-slate-700 hover:text-slate-900"
+                                    >
+                                      Message
+                                    </button>
+                                    <span className="text-slate-300" aria-hidden="true">·</span>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
