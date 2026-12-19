@@ -22,7 +22,8 @@ function buildManifest(apiOrigin: string) {
   return {
     manifest_version: 3,
     name: 'PWX Global Fleet Agent',
-    version: '1.0.0',
+    version: '1.0.2',
+    update_url: `${cleanOrigin}/chrome-extension/update.xml`,
     description:
       'Reports enrolled Chrome browser metadata and signed-in profile info to PWX Global MDM.',
     permissions: ['identity', 'identity.email', 'alarms', 'storage', 'management'],
@@ -36,7 +37,7 @@ function buildManifest(apiOrigin: string) {
           'https://pwx-global-md.powerxedits7567.workers.dev/*',
           'https://cloud.pwxglobal.co.uk/*',
           'https://*.run.app/*',
-          'http://localhost:*/*',
+          'http://localhost/*',
         ],
         js: ['bridge.js'],
         run_at: 'document_idle',
@@ -476,7 +477,7 @@ export async function buildClientSideExtensionAssets(
   const updateXmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
   <app appid="${extensionId}">
-    <updatecheck codebase="${crxStaticPath}" version="1.0.0" />
+    <updatecheck codebase="${crxStaticPath}" version="1.0.2" status="ok" />
   </app>
 </gupdate>
 `;

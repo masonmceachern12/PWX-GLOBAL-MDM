@@ -240,6 +240,19 @@ export async function verifyFirebaseIdToken(
   return { uid: payload.sub, email: payload.email };
 }
 
+function loadExtensionIcons(): Record<string, Buffer> {
+  const iconFiles = ['icon16.png', 'icon48.png', 'icon128.png'];
+  const iconsDir = path.resolve(process.cwd(), 'server', 'extension-icons');
+  const loaded: Record<string, Buffer> = {};
+  for (const name of iconFiles) {
+    const fullPath = path.join(iconsDir, name);
+    if (fs.existsSync(fullPath)) {
+      loaded[name] = fs.readFileSync(fullPath);
+    }
+  }
+  return loaded;
+}
+
 function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<string, Buffer> {
   const cleanOrigin = apiOrigin.replace(/\/+$/, '');
   const hostPerms = Array.from(
@@ -250,10 +263,16 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
       'https://*.run.app/*',
     ])
   );
-  const manifest = {
+  const iconBuffers = loadExtensionIcons();
+  const hasAllIcons = Boolean(
+    iconBuffers['icon16.png'] && iconBuffers['icon48.png'] && iconBuffers['icon128.png']
+  );
+
+  const manifest: Record<string, unknown> = {
     manifest_version: 3,
     name: 'PWX Global Fleet Agent',
-    version: '1.0.0',
+    short_name: 'PWX Agent',
+    version: '1.0.2',
     description:
       'Reports enrolled Chrome browser metadata and signed-in profile info to PWX Global MDM.',
     permissions: ['identity', 'identity.email', 'alarms', 'storage', 'management'],
@@ -261,19 +280,45 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
     background: {
       service_worker: 'background.js',
     },
+    action: {
+      default_title: 'PWX Global Fleet Agent',
+      default_popup: 'popup.html',
+      ...(hasAllIcons
+        ? {
+            default_icon: {
+              '16': 'icon16.png',
+              '48': 'icon48.png',
+              '128': 'icon128.png',
+            },
+          }
+        : {}),
+    },
+    ...(hasAllIcons
+      ? {
+          icons: {
+            '16': 'icon16.png',
+            '48': 'icon48.png',
+            '128': 'icon128.png',
+          },
+        }
+      : {}),
     content_scripts: [
       {
         matches: [
           'https://pwx-global-md.powerxedits7567.workers.dev/*',
           'https://cloud.pwxglobal.co.uk/*',
           'https://*.run.app/*',
-          'http://localhost:*/*',
+          'http://localhost/*',
         ],
         js: ['bridge.js'],
         run_at: 'document_idle',
       },
     ],
   };
+
+  if (!syncToken) {
+    manifest.update_url = `${cleanOrigin}/chrome-extension/update.xml`;
+  }
 
   const config = {
     apiBase: cleanOrigin,
@@ -446,11 +491,121 @@ window.addEventListener('message', (event) => {
 pushTelemetry();
 `.trimStart();
 
+  const popupHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PWX Global Fleet Agent</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hdr">
+      ${hasAllIcons ? '<img src="icon48.png" alt="PWX" class="logo" />' : ''}
+      <div>
+        <h1>PWX Global Fleet Agent</h1>
+        <p class="sub">Active &middot; v1.0.2</p>
+      </div>
+    </header>
+    <main class="card">
+      <div class="row"><span>Profile Email</span><strong id="email">Loading...</strong></div>
+      <div class="row"><span>Device ID</span><strong id="deviceId">-</strong></div>
+      <div class="row"><span>Platform</span><strong id="platform">-</strong></div>
+      <div class="row"><span>Chrome</span><strong id="chrome">-</strong></div>
+      <div class="row"><span>Extensions</span><strong id="extCount">-</strong></div>
+      <div class="row"><span>Extension ID</span><strong id="extId" class="mono">-</strong></div>
+    </main>
+    <a class="btn" href="${cleanOrigin}/" target="_blank" rel="noopener noreferrer">Open PWX Global MDM</a>
+    <script src="popup.js"></script>
+  </body>
+</html>
+`;
+
+  const popupCss = `* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 300px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #f8fafc;
+  color: #0f172a;
+  padding: 12px;
+}
+.hdr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #002d04;
+  color: #ffffff;
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.logo { width: 32px; height: 32px; border-radius: 6px; object-fit: contain; background: #fff; padding: 2px; }
+h1 { font-size: 13px; font-weight: 700; line-height: 1.2; }
+.sub { font-size: 11px; color: #bbf7d0; margin-top: 2px; }
+.card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 11px;
+}
+.row:last-child { border-bottom: none; }
+.row span { color: #64748b; flex-shrink: 0; }
+.row strong { color: #0f172a; text-align: right; word-break: break-all; font-weight: 600; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; }
+.btn {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+  background: #14532d;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.btn:hover { background: #166534; }
+`;
+
+  const popupJs = `function setText(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = value;
+}
+
+setText('extId', chrome.runtime && chrome.runtime.id ? chrome.runtime.id : '-');
+
+chrome.runtime.sendMessage({ type: 'PWX_COLLECT_TELEMETRY' }, (resp) => {
+  if (chrome.runtime.lastError || !resp || !resp.ok || !resp.telemetry) {
+    setText('email', 'Ready (reopen to refresh)');
+    return;
+  }
+  const t = resp.telemetry;
+  setText('email', t.signedInUsers || 'Not signed in');
+  setText('deviceId', t.deviceId || '-');
+  setText('platform', [t.osPlatform, t.osVersion].filter(Boolean).join(' ') || '-');
+  setText('chrome', t.chromeVersion || '-');
+  setText('extCount', String(typeof t.extensionCount === 'number' ? t.extensionCount : 0));
+});
+`;
+
   return {
     'manifest.json': Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
     'config.json': Buffer.from(JSON.stringify(config, null, 2), 'utf8'),
     'background.js': Buffer.from(backgroundJs, 'utf8'),
     'bridge.js': Buffer.from(bridgeJs, 'utf8'),
+    'popup.html': Buffer.from(popupHtml, 'utf8'),
+    'popup.css': Buffer.from(popupCss, 'utf8'),
+    'popup.js': Buffer.from(popupJs, 'utf8'),
+    ...iconBuffers,
   };
 }
 
@@ -470,7 +625,7 @@ function createZipBuffer(files: Record<string, Buffer>): Buffer {
     localHeader.writeUInt16LE(0, 6);
     localHeader.writeUInt16LE(8, 8); // deflate
     localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt16LE(0x5821, 12);
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(compressed.length, 18);
     localHeader.writeUInt32LE(content.length, 22);
@@ -486,7 +641,7 @@ function createZipBuffer(files: Record<string, Buffer>): Buffer {
     centralHeader.writeUInt16LE(0, 8);
     centralHeader.writeUInt16LE(8, 10);
     centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt16LE(0x5821, 14);
     centralHeader.writeUInt32LE(crc, 16);
     centralHeader.writeUInt32LE(compressed.length, 20);
     centralHeader.writeUInt32LE(content.length, 24);
@@ -622,7 +777,7 @@ export function buildUpdateManifestXml(extensionId: string, codebaseUrl: string)
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
   <app appid="${extensionId}">
-    <updatecheck codebase="${escapedUrl}" version="1.0.0" />
+    <updatecheck codebase="${escapedUrl}" version="1.0.2" status="ok" />
   </app>
 </gupdate>
 `;
