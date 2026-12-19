@@ -42,7 +42,7 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 type ChromeTab = 'browsers' | 'users';
 
 const CLIENT_ID_STORAGE_KEY = 'pwx_chrome_oauth_client_id';
-const DEFAULT_HOSTING_ORIGIN = 'https://cloud.pwxglobal.co.uk';
+const DEFAULT_HOSTING_ORIGIN = 'https://pwx-global-md.powerxedits7567.workers.dev';
 
 interface ChromeBrowsersViewProps {
   savedBrowsers: ChromeBrowserRecord[];
@@ -671,7 +671,7 @@ export function ChromeBrowsersView({
                 }}
                 className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
               >
-                Use cloud.pwxglobal.co.uk
+                Use workers.dev URL
               </button>
               <button
                 type="button"

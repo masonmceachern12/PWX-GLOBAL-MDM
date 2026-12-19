@@ -245,6 +245,7 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
   const hostPerms = Array.from(
     new Set([
       `${cleanOrigin}/*`,
+      'https://pwx-global-md.powerxedits7567.workers.dev/*',
       'https://cloud.pwxglobal.co.uk/*',
       'https://*.run.app/*',
     ])
@@ -263,6 +264,7 @@ function buildExtensionFiles(apiOrigin: string, syncToken: string): Record<strin
     content_scripts: [
       {
         matches: [
+          'https://pwx-global-md.powerxedits7567.workers.dev/*',
           'https://cloud.pwxglobal.co.uk/*',
           'https://*.run.app/*',
           'http://localhost:*/*',

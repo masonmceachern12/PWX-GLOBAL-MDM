@@ -121,7 +121,8 @@ export async function fetchChromeExtensionSetup(
       if (!info?.extensionId || !info.zipDownloadUrl || !info.hostingPackDownloadUrl) {
         return null;
       }
-      const targetOrigin = cleanOrigin || info.serverOrigin || 'https://cloud.pwxglobal.co.uk';
+      const targetOrigin =
+        cleanOrigin || info.serverOrigin || 'https://pwx-global-md.powerxedits7567.workers.dev';
       return {
         mode: 'static',
         extensionId: info.extensionId,

@@ -63,7 +63,7 @@ function formatGoogleApiError(status: number, rawMessage?: string): string {
 }
 
 const DEFAULT_HOSTING_ORIGIN = (
-  process.env.PUBLIC_APP_URL || 'https://cloud.pwxglobal.co.uk'
+  process.env.PUBLIC_APP_URL || 'https://pwx-global-md.powerxedits7567.workers.dev'
 ).replace(/\/+$/, '');
 
 function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
