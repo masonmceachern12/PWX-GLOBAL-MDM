@@ -43,7 +43,7 @@ export interface ChromeExtensionSetupInfo {
   syncToken: string;
   serverOrigin: string;
   customUpdateUrl: string;
-  crxDownloadUrl: string;
+  hostingPackDownloadUrl: string;
   zipDownloadUrl: string;
   updateXmlContent?: string;
 }
@@ -93,7 +93,7 @@ export async function fetchChromeExtensionSetup(
         syncToken: payload.syncToken || '',
         serverOrigin: payload.serverOrigin || cleanOrigin,
         customUpdateUrl: payload.customUpdateUrl,
-        crxDownloadUrl: payload.crxDownloadUrl || '',
+        hostingPackDownloadUrl: payload.hostingPackDownloadUrl || '',
         zipDownloadUrl: payload.zipDownloadUrl || '',
       };
     } catch {
@@ -109,7 +109,7 @@ export async function fetchChromeExtensionSetup(
     if (remoteSetup) return remoteSetup;
   }
 
-  // Static hosting fallback: build .zip, signed .crx, and update.xml 100% client-side
+  // Static hosting fallback: build .zip and .crx+update.xml hosting pack 100% client-side
   const localAssets = await buildClientSideExtensionAssets(cleanOrigin);
   return {
     mode: 'static',
@@ -117,7 +117,7 @@ export async function fetchChromeExtensionSetup(
     syncToken: '',
     serverOrigin: cleanOrigin,
     customUpdateUrl: localAssets.customUpdateUrl,
-    crxDownloadUrl: localAssets.crxBlobUrl,
+    hostingPackDownloadUrl: localAssets.hostingZipBlobUrl,
     zipDownloadUrl: localAssets.zipBlobUrl,
     updateXmlContent: localAssets.updateXmlContent,
   };

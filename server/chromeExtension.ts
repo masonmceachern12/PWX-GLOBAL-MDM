@@ -573,6 +573,42 @@ export function buildExtensionCrx3(apiOrigin: string, syncToken: string): Buffer
   return Buffer.concat([prefix, headerProto, zipBuf]);
 }
 
+export function buildExtensionHostingPackZip(apiOrigin: string, syncToken: string): Buffer {
+  const cleanOrigin = apiOrigin.replace(/\/+$/, '');
+  const { extensionId } = getExtensionIdentity();
+  const crxBuffer = buildExtensionCrx3(cleanOrigin, syncToken);
+  const staticCrxUrl = `${cleanOrigin}/chrome-extension/pwx-global-fleet-agent.crx`;
+  const staticUpdateUrl = `${cleanOrigin}/chrome-extension/update.xml`;
+  const updateXml = buildUpdateManifestXml(extensionId, staticCrxUrl);
+  const readme = `PWX Global Fleet Agent - Self-Hosting Pack ($0)
+================================================
+Extension ID: ${extensionId}
+Update URL:   ${staticUpdateUrl}
+
+Why is the .crx inside a .zip?
+Google Chrome intercepts direct .crx downloads, tries to install them, and
+deletes the file automatically. Unzipping this archive gives you the exact
+files intact.
+
+To host for Google Admin Force-Install:
+1. Upload pwx-global-fleet-agent.crx and update.xml to:
+   ${cleanOrigin}/chrome-extension/
+2. In Google Admin (admin.google.com):
+   Devices -> Chrome -> Apps & extensions -> Users & browsers
+   -> Click (+) -> Add Chrome app or extension by ID
+   -> Switch to "From a custom URL"
+   -> Extension ID: ${extensionId}
+   -> URL:          ${staticUpdateUrl}
+   -> Save and set to "Force install".
+`;
+
+  return createZipBuffer({
+    'pwx-global-fleet-agent.crx': crxBuffer,
+    'update.xml': Buffer.from(updateXml, 'utf8'),
+    'README.txt': Buffer.from(readme, 'utf8'),
+  });
+}
+
 export function buildUpdateManifestXml(extensionId: string, codebaseUrl: string): string {
   const escapedUrl = codebaseUrl
     .replace(/&/g, '&amp;')

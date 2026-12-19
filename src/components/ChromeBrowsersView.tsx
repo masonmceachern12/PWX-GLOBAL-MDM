@@ -609,26 +609,16 @@ export function ChromeBrowsersView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download Extension (.zip)</span>
+                <span>Download .zip (Load Unpacked)</span>
               </a>
               <a
-                href={extensionSetup.crxDownloadUrl}
-                download="pwx-global-fleet-agent.crx"
+                href={extensionSetup.hostingPackDownloadUrl}
+                download="pwx-global-fleet-agent-hosting.zip"
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download Signed .crx</span>
+                <span>Download Hosting Pack (.zip with .crx)</span>
               </a>
-              {extensionSetup.updateXmlContent && (
-                <a
-                  href={`data:application/xml;charset=utf-8,${encodeURIComponent(extensionSetup.updateXmlContent)}`}
-                  download="update.xml"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>update.xml</span>
-                </a>
-              )}
             </div>
           )}
         </div>
@@ -761,13 +751,13 @@ export function ChromeBrowsersView({
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                 <p className="font-semibold text-slate-900">Option A: Force-Install Across Fleet via Google Admin ($0)</p>
                 <p className="mt-1 leading-relaxed">
-                  In Google Admin &rarr; Devices &rarr; Chrome &rarr; Apps &amp; extensions &rarr; click <span className="font-semibold">+</span> &rarr; Add by ID &rarr; choose <span className="font-semibold">From a custom URL</span> &rarr; paste Extension ID + Custom Update URL &rarr; set to <span className="font-semibold">Force install</span>.
+                  Click <span className="font-semibold">Download Hosting Pack (.zip with .crx)</span> and unzip it (wrapped in a <span className="font-mono">.zip</span> so Chrome won&apos;t try to install and delete the <span className="font-mono">.crx</span>). Upload <span className="font-mono">pwx-global-fleet-agent.crx</span> &amp; <span className="font-mono">update.xml</span> to your host, then in Google Admin &rarr; Devices &rarr; Chrome &rarr; Apps &amp; extensions &rarr; click <span className="font-semibold">+</span> &rarr; Add by ID &rarr; <span className="font-semibold">From a custom URL</span> &rarr; paste Extension ID + Custom Update URL &rarr; <span className="font-semibold">Force install</span>.
                 </p>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                 <p className="font-semibold text-slate-900">Option B: Instant Test on This Computer ($0)</p>
                 <p className="mt-1 leading-relaxed">
-                  Click <span className="font-semibold">Download Extension (.zip)</span> above, unzip it, open <span className="font-mono">chrome://extensions</span>, enable <span className="font-semibold">Developer mode</span>, and click <span className="font-semibold">Load unpacked</span>—your browser syncs here immediately.
+                  Click <span className="font-semibold">Download .zip (Load Unpacked)</span> above, unzip it, open <span className="font-mono">chrome://extensions</span>, enable <span className="font-semibold">Developer mode</span>, and click <span className="font-semibold">Load unpacked</span>—your browser syncs here immediately.
                 </p>
               </div>
             </div>

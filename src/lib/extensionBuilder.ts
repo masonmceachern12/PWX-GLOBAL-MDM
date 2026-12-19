@@ -3,7 +3,7 @@ export interface ClientBuiltExtensionAssets {
   customUpdateUrl: string;
   updateXmlContent: string;
   zipBlobUrl: string;
-  crxBlobUrl: string;
+  hostingZipBlobUrl: string;
 }
 
 const CLIENT_RSA_KEY_STORAGE = 'pwx_client_crx_pkcs8_v1';
@@ -469,11 +469,6 @@ export async function buildClientSideExtensionAssets(
 
   const crxBytes = concatBytes([crxPrefix, headerProto, zipBytes]);
 
-  const zipBlobUrl = URL.createObjectURL(new Blob([toArrayBuffer(zipBytes)], { type: 'application/zip' }));
-  const crxBlobUrl = URL.createObjectURL(
-    new Blob([toArrayBuffer(crxBytes)], { type: 'application/x-chrome-extension' })
-  );
-
   const crxStaticPath = `${cleanOrigin}/chrome-extension/pwx-global-fleet-agent.crx`;
   const customUpdateUrl = `${cleanOrigin}/chrome-extension/update.xml`;
   const updateXmlContent = `<?xml version="1.0" encoding="UTF-8"?>
@@ -484,11 +479,46 @@ export async function buildClientSideExtensionAssets(
 </gupdate>
 `;
 
+  const readmeContent = `PWX Global Fleet Agent - Self-Hosting Pack ($0)
+================================================
+Extension ID: ${extensionId}
+Update URL:   ${customUpdateUrl}
+
+Why is the .crx inside a .zip?
+Google Chrome intercepts direct .crx downloads, tries to install them, and
+deletes the file automatically. Unzipping this archive gives you the exact
+files intact.
+
+To host for Google Admin Force-Install:
+1. Upload pwx-global-fleet-agent.crx and update.xml to:
+   ${cleanOrigin}/chrome-extension/
+2. In Google Admin (admin.google.com):
+   Devices -> Chrome -> Apps & extensions -> Users & browsers
+   -> Click (+) -> Add Chrome app or extension by ID
+   -> Switch to "From a custom URL"
+   -> Extension ID: ${extensionId}
+   -> URL:          ${customUpdateUrl}
+   -> Save and set to "Force install".
+`;
+
+  const hostingZipBytes = createStoredZip({
+    'pwx-global-fleet-agent.crx': crxBytes,
+    'update.xml': encoder.encode(updateXmlContent),
+    'README.txt': encoder.encode(readmeContent),
+  });
+
+  const zipBlobUrl = URL.createObjectURL(
+    new Blob([toArrayBuffer(zipBytes)], { type: 'application/zip' })
+  );
+  const hostingZipBlobUrl = URL.createObjectURL(
+    new Blob([toArrayBuffer(hostingZipBytes)], { type: 'application/zip' })
+  );
+
   return {
     extensionId,
     customUpdateUrl,
     updateXmlContent,
     zipBlobUrl,
-    crxBlobUrl,
+    hostingZipBlobUrl,
   };
 }

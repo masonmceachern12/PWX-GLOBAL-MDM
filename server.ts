@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'url';
 import {
   buildExtensionCrx3,
+  buildExtensionHostingPackZip,
   buildExtensionZip,
   buildUpdateManifestXml,
   getExtensionIdentity,
@@ -130,6 +131,7 @@ async function startServer() {
         serverOrigin: origin,
         customUpdateUrl: `${origin}/api/chrome-extension/update.xml?t=${encodedToken}&o=${encodedOrigin}`,
         crxDownloadUrl: `/api/chrome-extension/pwx-agent.crx?t=${encodedToken}&o=${encodedOrigin}`,
+        hostingPackDownloadUrl: `/api/chrome-extension/hosting-pack.zip?t=${encodedToken}&o=${encodedOrigin}`,
         zipDownloadUrl: `/api/chrome-extension/pwx-agent.zip?t=${encodedToken}&o=${encodedOrigin}`,
       });
     } catch (err) {
@@ -169,10 +171,34 @@ async function startServer() {
     const reqOrigin = typeof req.query.o === 'string' ? req.query.o : undefined;
     const origin = resolveRequestOrigin(req, reqOrigin);
     const crxBuffer = buildExtensionCrx3(origin, token);
-    res.setHeader('Content-Type', 'application/x-chrome-extension');
+    const isManualDownload = req.query.dl === '1';
+    res.setHeader(
+      'Content-Type',
+      isManualDownload ? 'application/octet-stream' : 'application/x-chrome-extension'
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-fleet-agent.crx"');
     res.setHeader('Cache-Control', 'no-store');
     res.send(crxBuffer);
+  });
+
+  app.get('/api/chrome-extension/hosting-pack.zip', (req: Request, res: Response) => {
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const ownerId = verifySyncToken(token);
+    if (!ownerId) {
+      res.status(403).type('text/plain').send('Invalid extension sync token.');
+      return;
+    }
+    const reqOrigin = typeof req.query.o === 'string' ? req.query.o : undefined;
+    const origin = resolveRequestOrigin(req, reqOrigin);
+    const packBuffer = buildExtensionHostingPackZip(origin, token);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="pwx-global-fleet-agent-hosting.zip"'
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(packBuffer);
   });
 
   app.get('/api/chrome-extension/pwx-agent.zip', (req: Request, res: Response) => {
