@@ -624,8 +624,8 @@ export function ChromeBrowsersView({
         </div>
 
         {extensionSetup?.mode === 'static' && (
-          <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
-            Static hosting mode active: browsers running the extension sync directly to Firestore whenever this portal is open. To enable 5-minute background fleet heartbeats and dynamic <span className="font-mono">/api/chrome-extension/update.xml</span>, run the included Node backend (<span className="font-mono">npm run start</span>) at <span className="font-mono">{extensionSetup.serverOrigin}</span> or host the downloaded <span className="font-mono">.crx</span> + <span className="font-mono">update.xml</span> under <span className="font-mono">/chrome-extension/</span>.
+          <div className="px-3.5 py-2.5 bg-green-50 border border-green-200 rounded-lg text-xs text-green-900">
+            Hosted directly in your site&apos;s <span className="font-mono">/chrome-extension/</span> folder (no <span className="font-mono">blob:</span> URLs). Once you re-publish, <span className="font-mono">{extensionSetup.customUpdateUrl}</span> and the signed <span className="font-mono">.crx</span> are live automatically for Google Admin Force-Install.
           </div>
         )}
 
@@ -751,7 +751,7 @@ export function ChromeBrowsersView({
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                 <p className="font-semibold text-slate-900">Option A: Force-Install Across Fleet via Google Admin ($0)</p>
                 <p className="mt-1 leading-relaxed">
-                  Click <span className="font-semibold">Download Hosting Pack (.zip with .crx)</span> and unzip it (wrapped in a <span className="font-mono">.zip</span> so Chrome won&apos;t try to install and delete the <span className="font-mono">.crx</span>). Upload <span className="font-mono">pwx-global-fleet-agent.crx</span> &amp; <span className="font-mono">update.xml</span> to your host, then in Google Admin &rarr; Devices &rarr; Chrome &rarr; Apps &amp; extensions &rarr; click <span className="font-semibold">+</span> &rarr; Add by ID &rarr; <span className="font-semibold">From a custom URL</span> &rarr; paste Extension ID + Custom Update URL &rarr; <span className="font-semibold">Force install</span>.
+                  Re-publish this app so <span className="font-mono">pwx-global-fleet-agent.crx</span> and <span className="font-mono">update.xml</span> go live automatically at <span className="font-mono">/chrome-extension/</span>. Then in Google Admin &rarr; Devices &rarr; Chrome &rarr; Apps &amp; extensions &rarr; click <span className="font-semibold">+</span> &rarr; Add by ID &rarr; <span className="font-semibold">From a custom URL</span> &rarr; paste Extension ID + Custom Update URL &rarr; <span className="font-semibold">Force install</span>.
                 </p>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">

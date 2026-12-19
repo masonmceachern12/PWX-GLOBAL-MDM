@@ -101,6 +101,41 @@ export async function fetchChromeExtensionSetup(
     }
   };
 
+  const tryStaticHostedFiles = async (): Promise<ChromeExtensionSetupInfo | null> => {
+    try {
+      const response = await fetch('/chrome-extension/extension-info.json', {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json') || !response.ok) {
+        return null;
+      }
+      const info = (await response.json().catch(() => null)) as {
+        extensionId?: string;
+        serverOrigin?: string;
+        customUpdateUrl?: string;
+        hostingPackDownloadUrl?: string;
+        zipDownloadUrl?: string;
+      } | null;
+      if (!info?.extensionId || !info.zipDownloadUrl || !info.hostingPackDownloadUrl) {
+        return null;
+      }
+      const targetOrigin = cleanOrigin || info.serverOrigin || 'https://cloud.pwxglobal.co.uk';
+      return {
+        mode: 'static',
+        extensionId: info.extensionId,
+        syncToken: '',
+        serverOrigin: targetOrigin,
+        customUpdateUrl: `${targetOrigin}/chrome-extension/update.xml`,
+        hostingPackDownloadUrl: info.hostingPackDownloadUrl,
+        zipDownloadUrl: info.zipDownloadUrl,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const localSetup = await tryBackend(sameOriginUrl);
   if (localSetup) return localSetup;
 
@@ -109,7 +144,11 @@ export async function fetchChromeExtensionSetup(
     if (remoteSetup) return remoteSetup;
   }
 
-  // Static hosting fallback: build .zip and .crx+update.xml hosting pack 100% client-side
+  // Real hosted static files in /public/chrome-extension/ (copied to dist/chrome-extension/)
+  const staticHosted = await tryStaticHostedFiles();
+  if (staticHosted) return staticHosted;
+
+  // Fallback only if static hosting files are missing
   const localAssets = await buildClientSideExtensionAssets(cleanOrigin);
   return {
     mode: 'static',

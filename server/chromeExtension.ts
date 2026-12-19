@@ -373,6 +373,7 @@ async function collectTelemetry() {
 async function sendHeartbeat() {
   try {
     const [cfg, telemetry] = await Promise.all([loadConfig(), collectTelemetry()]);
+    if (!cfg.syncToken) return;
     await fetch(cfg.apiBase + '/api/chrome-extension/sync', {
       method: 'POST',
       headers: {
