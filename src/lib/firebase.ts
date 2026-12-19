@@ -5,11 +5,17 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const databaseId =
+  'firestoreDatabaseId' in firebaseConfig &&
+  typeof (firebaseConfig as { firestoreDatabaseId?: unknown }).firestoreDatabaseId === 'string' &&
+  (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId
+    ? (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId
+    : undefined;
+
+export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 export const auth = getAuth(app);
 
 export const CHROME_ADMIN_SCOPES = [
-  'https://www.googleapis.com/auth/admin.directory.device.chromebrowsers.readonly',
   'https://www.googleapis.com/auth/chrome.management.profiles.readonly',
 ] as const;
 

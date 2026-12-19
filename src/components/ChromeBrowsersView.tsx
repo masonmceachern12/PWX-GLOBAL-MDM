@@ -415,7 +415,9 @@ export function ChromeBrowsersView({
     setAuthorizingCustom(true);
     try {
       const trimmed = customClientId.trim();
-      const token = await requestChromeAdminTokenWithClientId(trimmed);
+      const token = await requestChromeAdminTokenWithClientId(trimmed, [
+        'https://www.googleapis.com/auth/chrome.management.profiles.readonly',
+      ]);
       try {
         localStorage.setItem(CLIENT_ID_STORAGE_KEY, trimmed);
       } catch {
@@ -990,41 +992,89 @@ export function ChromeBrowsersView({
           {/* Inline Google Workspace Admin Status / Error Notice */}
           {(!googleAccessToken || profilesError || needsReauth) && (
             <div
-              className={`p-3.5 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+              className={`p-4 border rounded-xl space-y-3 text-xs ${
                 profilesError
                   ? 'bg-amber-50 border-amber-200 text-amber-950'
                   : 'bg-white border-slate-200 text-slate-700'
               }`}
               role={profilesError ? 'alert' : undefined}
             >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle
-                  className={`w-4 h-4 mt-0.5 shrink-0 ${
-                    profilesError ? 'text-amber-700' : 'text-slate-400'
-                  }`}
-                />
-                <div className="space-y-0.5">
-                  <p className="font-semibold text-slate-900">
-                    {profilesError
-                      ? 'Could not load Google Workspace Managed Profiles'
-                      : needsReauth
-                      ? 'Google Workspace session expired'
-                      : 'Authorize Google Workspace to stream managed Chrome profiles'}
-                  </p>
-                  <p className="text-slate-600">
-                    {profilesError
-                      ? profilesError
-                      : 'Sign in with a Google Workspace Admin account holding the Chrome Management read-only scope. BYOD browsers stay hidden by default.'}
-                  </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className={`w-4 h-4 mt-0.5 shrink-0 ${
+                      profilesError ? 'text-amber-700' : 'text-slate-400'
+                    }`}
+                  />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900">
+                      {profilesError &&
+                      /has not been used in project|is disabled|serviceusage/i.test(profilesError)
+                        ? 'Chrome Management API is disabled on the default Firebase project'
+                        : profilesError
+                        ? 'Could not load Google Workspace Managed Profiles'
+                        : needsReauth
+                        ? 'Google Workspace session expired'
+                        : 'Authorize Google Workspace to stream managed Chrome profiles'}
+                    </p>
+                    <p className="text-slate-600 leading-relaxed">
+                      {profilesError &&
+                      /has not been used in project|is disabled|serviceusage/i.test(profilesError)
+                        ? 'Enable Chrome Management API in your connected Google Cloud project, or authorize with a Web OAuth Client ID from a project where Chrome Management API is enabled below.'
+                        : profilesError
+                        ? profilesError
+                        : 'Sign in with a Google Workspace Admin account holding the Chrome Management read-only scope. BYOD browsers stay hidden by default.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  <GoogleSignInButton
+                    label={profilesError || needsReauth ? 'Reconnect Google Admin' : 'Connect Google Admin'}
+                    loading={signingIn}
+                    onClick={handleConnectDefault}
+                  />
                 </div>
               </div>
-              <div className="shrink-0">
-                <GoogleSignInButton
-                  label={profilesError || needsReauth ? 'Reconnect Google Admin' : 'Connect Google Admin'}
-                  loading={signingIn}
-                  onClick={handleConnectDefault}
-                />
-              </div>
+
+              {profilesError &&
+                /has not been used in project|is disabled|serviceusage/i.test(profilesError) && (
+                  <form
+                    onSubmit={handleConnectWithCustomClientId}
+                    className="pt-3 border-t border-amber-200/80 flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5"
+                  >
+                    <div className="flex-1">
+                      <label
+                        htmlFor="pwx-inline-oauth-client-id"
+                        className="block text-xs font-medium text-amber-950 mb-1"
+                      >
+                        Your Google Cloud Web OAuth Client ID
+                      </label>
+                      <input
+                        id="pwx-inline-oauth-client-id"
+                        type="text"
+                        placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+                        value={customClientId}
+                        onChange={(e) => setCustomClientId(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-amber-300 rounded-lg text-slate-900"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={authorizingCustom || !customClientId.trim()}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    >
+                      {authorizingCustom ? 'Authorizing...' : 'Authorize Client ID'}
+                    </button>
+                  </form>
+                )}
+
+              {profilesError &&
+                /has not been used in project|is disabled|serviceusage/i.test(profilesError) &&
+                customAuthError && (
+                  <p className="text-xs font-medium text-red-700" role="alert">
+                    {customAuthError}
+                  </p>
+                )}
             </div>
           )}
 

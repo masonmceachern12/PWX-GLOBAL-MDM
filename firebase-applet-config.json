@@ -1,12 +1,11 @@
 {
-  "projectId": "quaint-stronghold-lskhn",
-  "appId": "1:701050252299:web:d187fcf2ddf838950e6b0e",
-  "apiKey": "AIzaSyDnXIErtw3rwu5r07NYXm2an0SBQC-08j4",
-  "authDomain": "quaint-stronghold-lskhn.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-dfee09cd-a2f9-441f-abd2-1e87c0f855ad",
-  "storageBucket": "quaint-stronghold-lskhn.firebasestorage.app",
-  "messagingSenderId": "701050252299",
+  "projectId": "gen-lang-client-0736138001",
+  "appId": "1:216952487935:web:718c04bcad072efd2d71ca",
+  "apiKey": "AIzaSyCKY6__4pGs67ahUWFNf_gU6nFeN6Js-xY",
+  "authDomain": "gen-lang-client-0736138001.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0736138001.firebasestorage.app",
+  "messagingSenderId": "216952487935",
   "measurementId": "",
-  "oAuthClientId": "701050252299-ug53ciqcb5tl1d6k2ukc9psd5kc488mo.apps.googleusercontent.com",
+  "oAuthClientId": "216952487935-qrnsv4of499i79f5v2r8k7ulj026vkau.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

@@ -27,9 +27,9 @@ function loadFirebaseProjectId(): string {
   try {
     const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
     const parsed = JSON.parse(raw) as { projectId?: string };
-    return parsed.projectId || 'quaint-stronghold-lskhn';
+    return parsed.projectId || 'gen-lang-client-0736138001';
   } catch {
-    return 'quaint-stronghold-lskhn';
+    return 'gen-lang-client-0736138001';
   }
 }
 
@@ -383,12 +383,16 @@ async function startServer() {
       return { profiles: collected, error: null, needsReauth: false };
     };
 
+    const includeBrowsers = req.query.includeBrowsers === '1';
+
     const [profilesOutcome, browsersOutcome] = await Promise.allSettled([
       fetchAllManagedProfiles(),
-      fetch(
-        'https://admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromebrowsers?projection=FULL&maxResults=100',
-        { headers }
-      ),
+      includeBrowsers
+        ? fetch(
+            'https://admin.googleapis.com/admin/directory/v1/customer/my_customer/devices/chromebrowsers?projection=FULL&maxResults=100',
+            { headers }
+          )
+        : Promise.resolve(null),
     ]);
 
     let browsers: unknown[] = [];
@@ -408,7 +412,7 @@ async function startServer() {
           : 'Unable to reach Chrome Management Profiles API.';
     }
 
-    if (browsersOutcome.status === 'fulfilled') {
+    if (includeBrowsers && browsersOutcome.status === 'fulfilled' && browsersOutcome.value) {
       const upstream = browsersOutcome.value;
       const data = (await upstream.json().catch(() => ({}))) as DirectoryBrowsersBody;
       if (!upstream.ok) {
@@ -417,7 +421,7 @@ async function startServer() {
       } else {
         browsers = Array.isArray(data.browsers) ? data.browsers : [];
       }
-    } else {
+    } else if (includeBrowsers && browsersOutcome.status === 'rejected') {
       browsersError =
         browsersOutcome.reason instanceof Error
           ? browsersOutcome.reason.message

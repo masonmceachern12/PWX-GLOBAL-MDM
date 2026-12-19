@@ -71,7 +71,10 @@ function loadGsiScript(): Promise<void> {
   return scriptPromise;
 }
 
-export async function requestChromeAdminTokenWithClientId(clientId: string): Promise<string> {
+export async function requestChromeAdminTokenWithClientId(
+  clientId: string,
+  scopes: readonly string[] = CHROME_ADMIN_SCOPES
+): Promise<string> {
   const trimmed = clientId.trim();
   if (!trimmed || !trimmed.endsWith('.apps.googleusercontent.com')) {
     throw new Error('Enter a valid Google Web OAuth Client ID ending in .apps.googleusercontent.com.');
@@ -87,7 +90,7 @@ export async function requestChromeAdminTokenWithClientId(clientId: string): Pro
   return new Promise<string>((resolve, reject) => {
     const tokenClient = oauth2.initTokenClient({
       client_id: trimmed,
-      scope: CHROME_ADMIN_SCOPES.join(' '),
+      scope: scopes.join(' '),
       callback: (response) => {
         if (response.error || !response.access_token) {
           reject(

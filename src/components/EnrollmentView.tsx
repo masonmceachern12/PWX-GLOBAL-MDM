@@ -68,6 +68,13 @@ export function EnrollmentView({
     }
   };
 
+  const databaseId =
+    'firestoreDatabaseId' in firebaseConfig &&
+    typeof (firebaseConfig as { firestoreDatabaseId?: unknown }).firestoreDatabaseId === 'string' &&
+    (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId
+      ? (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId
+      : '(default)';
+
   const sdkSnippet = `import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
@@ -80,7 +87,7 @@ const app = initializeApp({
 });
 
 export const auth = getAuth(app);
-export const db = getFirestore(app, '${firebaseConfig.firestoreDatabaseId}');`;
+export const db = ${databaseId === '(default)' ? 'getFirestore(app)' : `getFirestore(app, '${databaseId}')`};`;
 
   const handleCopySnippet = async () => {
     try {
@@ -365,7 +372,7 @@ export const db = getFirestore(app, '${firebaseConfig.firestoreDatabaseId}');`;
           </div>
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <dt className="text-slate-500">Firestore Database ID</dt>
-            <dd className="font-mono text-slate-900 mt-1">{firebaseConfig.firestoreDatabaseId}</dd>
+            <dd className="font-mono text-slate-900 mt-1">{databaseId}</dd>
           </div>
         </dl>
 
