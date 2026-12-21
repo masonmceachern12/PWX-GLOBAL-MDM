@@ -763,6 +763,61 @@ async function startServer() {
     }
   });
 
+  app.post('/api/android-mdm/web-token', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      enterpriseName?: unknown;
+      parentFrameUrl?: unknown;
+    };
+    const enterpriseName =
+      typeof body.enterpriseName === 'string' ? body.enterpriseName.trim() : '';
+    const rawParentUrl =
+      typeof body.parentFrameUrl === 'string' ? body.parentFrameUrl.trim() : '';
+
+    if (!isValidEnterpriseName(enterpriseName)) {
+      res.status(400).json({ error: 'Valid enterpriseName is required.' });
+      return;
+    }
+
+    let safeParentUrl = '';
+    try {
+      const parsed = new URL(rawParentUrl);
+      if (parsed.protocol !== 'https:') {
+        res.status(400).json({
+          error: 'Managed Google Play requires an HTTPS parentFrameUrl.',
+        });
+        return;
+      }
+      safeParentUrl = parsed.origin;
+    } catch {
+      res.status(400).json({ error: 'Valid HTTPS parentFrameUrl is required.' });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${enterpriseName}/webTokens`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          parentFrameUrl: safeParentUrl,
+        }),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to create Managed Google Play web token.',
+      });
+    }
+  });
+
   // =========================================================================
   // Apple .mobileconfig Profile Generator (Firebase-authenticated)
   // =========================================================================

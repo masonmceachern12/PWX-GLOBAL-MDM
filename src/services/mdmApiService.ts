@@ -73,6 +73,7 @@ export interface AndroidDevice {
 
 export interface AndroidPolicyConfig {
   id: string;
+  // Passcode & Security
   passwordQuality:
     | 'PASSWORD_QUALITY_UNSPECIFIED'
     | 'NUMERIC'
@@ -81,14 +82,59 @@ export interface AndroidPolicyConfig {
     | 'ALPHANUMERIC'
     | 'COMPLEX';
   minPasswordLength: number;
+  maximumFailedPasswordsForWipe: number;
+  maximumTimeToLockSeconds: number;
+  encryptionPolicy:
+    | 'ENCRYPTION_POLICY_UNSPECIFIED'
+    | 'ENABLED_WITHOUT_PASSWORD'
+    | 'ENABLED_WITH_PASSWORD';
+  blockUnknownSources: boolean;
+  alwaysOnVpnPackage: string;
+  alwaysOnVpnLockdown: boolean;
+  minimumApiLevel: number;
+  // Hardware & System Restrictions
   cameraDisabled: boolean;
   usbFileTransferDisabled: boolean;
   debuggingFeaturesAllowed: boolean;
   screenCaptureDisabled: boolean;
   factoryResetDisabled: boolean;
   installAppsDisabled: boolean;
+  uninstallAppsDisabled: boolean;
+  bluetoothDisabled: boolean;
+  wifiConfigDisabled: boolean;
+  tetheringConfigDisabled: boolean;
+  mountPhysicalMediaDisabled: boolean;
+  safeBootDisabled: boolean;
+  outgoingBeamDisabled: boolean;
+  smsDisabled: boolean;
+  outgoingCallsDisabled: boolean;
+  adjustVolumeDisabled: boolean;
+  addUserDisabled: boolean;
+  removeUserDisabled: boolean;
+  modifyAccountsDisabled: boolean;
+  statusBarDisabled: boolean;
+  locationMode:
+    | 'LOCATION_MODE_UNSPECIFIED'
+    | 'LOCATION_ENFORCED'
+    | 'LOCATION_DISABLED'
+    | 'LOCATION_USER_CHOICE';
+  // System Updates & Power
+  systemUpdateType:
+    | 'SYSTEM_UPDATE_TYPE_UNSPECIFIED'
+    | 'AUTOMATIC'
+    | 'WINDOWED'
+    | 'POSTPONE';
+  stayOnPluggedIn: boolean;
+  playStoreMode: 'PLAY_STORE_MODE_UNSPECIFIED' | 'WHITELIST' | 'BLACKLIST';
+  // Kiosk, Apps & Support Messaging
   kioskPackageName: string;
+  kioskDisablePowerMenu: boolean;
+  kioskDisableStatusBar: boolean;
   forceInstallPackages: string[];
+  blockedPackages: string[];
+  availablePackages: string[];
+  lockScreenMessage: string;
+  shortSupportMessage: string;
 }
 
 export interface AndroidPolicyRecord {
@@ -100,14 +146,45 @@ export interface AndroidPolicyRecord {
   screenCaptureDisabled?: boolean;
   factoryResetDisabled?: boolean;
   installAppsDisabled?: boolean;
+  uninstallAppsDisabled?: boolean;
+  bluetoothDisabled?: boolean;
+  wifiConfigDisabled?: boolean;
+  tetheringConfigDisabled?: boolean;
+  mountPhysicalMediaDisabled?: boolean;
+  safeBootDisabled?: boolean;
+  outgoingBeamDisabled?: boolean;
+  smsDisabled?: boolean;
+  outgoingCallsDisabled?: boolean;
+  adjustVolumeDisabled?: boolean;
+  addUserDisabled?: boolean;
+  removeUserDisabled?: boolean;
+  modifyAccountsDisabled?: boolean;
+  statusBarDisabled?: boolean;
+  locationMode?: string;
+  encryptionPolicy?: string;
+  minimumApiLevel?: number;
+  maximumTimeToLock?: string;
+  playStoreMode?: string;
+  stayOnPluggedModes?: string[];
+  systemUpdate?: { type?: string };
+  alwaysOnVpnPackage?: { packageName?: string; lockdownEnabled?: boolean };
+  advancedSecurityOverrides?: { untrustedAppsPolicy?: string };
+  deviceOwnerLockScreenInfo?: { defaultMessage?: string };
+  shortSupportMessage?: { defaultMessage?: string };
+  kioskCustomization?: {
+    powerButtonActions?: string;
+    statusBar?: string;
+  };
   passwordRequirements?: {
     passwordQuality?: string;
     passwordMinimumLength?: number;
+    maximumFailedPasswordsForWipe?: number;
   };
   applications?: Array<{
     packageName?: string;
     installType?: string;
   }>;
+  [key: string]: unknown;
 }
 
 export interface AndroidEnrollmentTokenResult {
@@ -387,34 +464,229 @@ export async function listAndroidPolicies(
   return Array.isArray(data.policies) ? data.policies : [];
 }
 
+export function defaultAndroidPolicyConfig(id = 'default'): AndroidPolicyConfig {
+  return {
+    id,
+    passwordQuality: 'NUMERIC_COMPLEX',
+    minPasswordLength: 6,
+    maximumFailedPasswordsForWipe: 0,
+    maximumTimeToLockSeconds: 0,
+    encryptionPolicy: 'ENCRYPTION_POLICY_UNSPECIFIED',
+    blockUnknownSources: true,
+    alwaysOnVpnPackage: '',
+    alwaysOnVpnLockdown: false,
+    minimumApiLevel: 0,
+    cameraDisabled: false,
+    usbFileTransferDisabled: false,
+    debuggingFeaturesAllowed: false,
+    screenCaptureDisabled: false,
+    factoryResetDisabled: true,
+    installAppsDisabled: false,
+    uninstallAppsDisabled: false,
+    bluetoothDisabled: false,
+    wifiConfigDisabled: false,
+    tetheringConfigDisabled: false,
+    mountPhysicalMediaDisabled: false,
+    safeBootDisabled: true,
+    outgoingBeamDisabled: false,
+    smsDisabled: false,
+    outgoingCallsDisabled: false,
+    adjustVolumeDisabled: false,
+    addUserDisabled: false,
+    removeUserDisabled: false,
+    modifyAccountsDisabled: false,
+    statusBarDisabled: false,
+    locationMode: 'LOCATION_MODE_UNSPECIFIED',
+    systemUpdateType: 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
+    stayOnPluggedIn: false,
+    playStoreMode: 'PLAY_STORE_MODE_UNSPECIFIED',
+    kioskPackageName: '',
+    kioskDisablePowerMenu: false,
+    kioskDisableStatusBar: false,
+    forceInstallPackages: [],
+    blockedPackages: [],
+    availablePackages: [],
+    lockScreenMessage: '',
+    shortSupportMessage: '',
+  };
+}
+
+export function androidPolicyRecordToConfig(record: AndroidPolicyRecord): AndroidPolicyConfig {
+  const id = record.name.split('/').pop() || 'default';
+  const apps = Array.isArray(record.applications) ? record.applications : [];
+  const kioskPkg = apps.find((a) => a.installType === 'KIOSK')?.packageName || '';
+  const forceInstallPackages = apps
+    .filter((a) => a.installType === 'FORCE_INSTALLED' && a.packageName)
+    .map((a) => a.packageName as string);
+  const blockedPackages = apps
+    .filter((a) => a.installType === 'BLOCKED' && a.packageName)
+    .map((a) => a.packageName as string);
+  const availablePackages = apps
+    .filter((a) => a.installType === 'AVAILABLE' && a.packageName)
+    .map((a) => a.packageName as string);
+
+  const maxLockSec =
+    typeof record.maximumTimeToLock === 'string' && record.maximumTimeToLock.endsWith('s')
+      ? Math.max(0, Number.parseInt(record.maximumTimeToLock.slice(0, -1), 10) || 0)
+      : 0;
+
+  return {
+    ...defaultAndroidPolicyConfig(id),
+    passwordQuality: (record.passwordRequirements?.passwordQuality ||
+      'PASSWORD_QUALITY_UNSPECIFIED') as AndroidPolicyConfig['passwordQuality'],
+    minPasswordLength: record.passwordRequirements?.passwordMinimumLength || 6,
+    maximumFailedPasswordsForWipe: record.passwordRequirements?.maximumFailedPasswordsForWipe || 0,
+    maximumTimeToLockSeconds: maxLockSec,
+    encryptionPolicy: (record.encryptionPolicy ||
+      'ENCRYPTION_POLICY_UNSPECIFIED') as AndroidPolicyConfig['encryptionPolicy'],
+    blockUnknownSources:
+      record.advancedSecurityOverrides?.untrustedAppsPolicy !== 'ALLOW_INSTALL_DEVICE_WIDE',
+    alwaysOnVpnPackage: record.alwaysOnVpnPackage?.packageName || '',
+    alwaysOnVpnLockdown: Boolean(record.alwaysOnVpnPackage?.lockdownEnabled),
+    minimumApiLevel: typeof record.minimumApiLevel === 'number' ? record.minimumApiLevel : 0,
+    cameraDisabled: Boolean(record.cameraDisabled),
+    usbFileTransferDisabled: Boolean(record.usbFileTransferDisabled),
+    debuggingFeaturesAllowed: Boolean(record.debuggingFeaturesAllowed),
+    screenCaptureDisabled: Boolean(record.screenCaptureDisabled),
+    factoryResetDisabled: Boolean(record.factoryResetDisabled),
+    installAppsDisabled: Boolean(record.installAppsDisabled),
+    uninstallAppsDisabled: Boolean(record.uninstallAppsDisabled),
+    bluetoothDisabled: Boolean(record.bluetoothDisabled),
+    wifiConfigDisabled: Boolean(record.wifiConfigDisabled),
+    tetheringConfigDisabled: Boolean(record.tetheringConfigDisabled),
+    mountPhysicalMediaDisabled: Boolean(record.mountPhysicalMediaDisabled),
+    safeBootDisabled: Boolean(record.safeBootDisabled),
+    outgoingBeamDisabled: Boolean(record.outgoingBeamDisabled),
+    smsDisabled: Boolean(record.smsDisabled),
+    outgoingCallsDisabled: Boolean(record.outgoingCallsDisabled),
+    adjustVolumeDisabled: Boolean(record.adjustVolumeDisabled),
+    addUserDisabled: Boolean(record.addUserDisabled),
+    removeUserDisabled: Boolean(record.removeUserDisabled),
+    modifyAccountsDisabled: Boolean(record.modifyAccountsDisabled),
+    statusBarDisabled: Boolean(record.statusBarDisabled),
+    locationMode: (record.locationMode ||
+      'LOCATION_MODE_UNSPECIFIED') as AndroidPolicyConfig['locationMode'],
+    systemUpdateType: (record.systemUpdate?.type ||
+      'SYSTEM_UPDATE_TYPE_UNSPECIFIED') as AndroidPolicyConfig['systemUpdateType'],
+    stayOnPluggedIn: Array.isArray(record.stayOnPluggedModes) && record.stayOnPluggedModes.length > 0,
+    playStoreMode: (record.playStoreMode ||
+      'PLAY_STORE_MODE_UNSPECIFIED') as AndroidPolicyConfig['playStoreMode'],
+    kioskPackageName: kioskPkg,
+    kioskDisablePowerMenu: record.kioskCustomization?.powerButtonActions === 'POWER_BUTTON_BLOCKED',
+    kioskDisableStatusBar: record.kioskCustomization?.statusBar === 'SYSTEM_INFO_ONLY',
+    forceInstallPackages,
+    blockedPackages,
+    availablePackages,
+    lockScreenMessage: record.deviceOwnerLockScreenInfo?.defaultMessage || '',
+    shortSupportMessage: record.shortSupportMessage?.defaultMessage || '',
+  };
+}
+
 function buildAndroidPolicyPayload(config: AndroidPolicyConfig): Record<string, unknown> {
   const apps: Array<{ packageName: string; installType: string }> = [];
   const seen = new Set<string>();
-  const kiosk = config.kioskPackageName.trim();
-  if (kiosk) {
-    apps.push({ packageName: kiosk, installType: 'KIOSK' });
-    seen.add(kiosk);
+  const addApp = (pkg: string, installType: string) => {
+    const clean = pkg.trim();
+    if (!clean || seen.has(clean)) return;
+    apps.push({ packageName: clean, installType });
+    seen.add(clean);
+  };
+
+  if (config.kioskPackageName.trim()) {
+    addApp(config.kioskPackageName, 'KIOSK');
   }
-  for (const raw of config.forceInstallPackages) {
-    const pkg = raw.trim();
-    if (!pkg || seen.has(pkg)) continue;
-    apps.push({ packageName: pkg, installType: 'FORCE_INSTALLED' });
-    seen.add(pkg);
+  for (const pkg of config.forceInstallPackages) addApp(pkg, 'FORCE_INSTALLED');
+  for (const pkg of config.blockedPackages) addApp(pkg, 'BLOCKED');
+  for (const pkg of config.availablePackages) addApp(pkg, 'AVAILABLE');
+
+  const passwordRequirements: Record<string, unknown> = {
+    passwordQuality: config.passwordQuality,
+    passwordMinimumLength: Math.max(4, Math.min(16, Math.round(config.minPasswordLength || 6))),
+  };
+  if (config.maximumFailedPasswordsForWipe > 0) {
+    passwordRequirements.maximumFailedPasswordsForWipe = Math.max(
+      1,
+      Math.min(100, Math.round(config.maximumFailedPasswordsForWipe))
+    );
   }
 
-  return {
+  const payload: Record<string, unknown> = {
     cameraDisabled: config.cameraDisabled,
     usbFileTransferDisabled: config.usbFileTransferDisabled,
     debuggingFeaturesAllowed: config.debuggingFeaturesAllowed,
     screenCaptureDisabled: config.screenCaptureDisabled,
     factoryResetDisabled: config.factoryResetDisabled,
     installAppsDisabled: config.installAppsDisabled,
-    passwordRequirements: {
-      passwordQuality: config.passwordQuality,
-      passwordMinimumLength: Math.max(4, Math.min(16, Math.round(config.minPasswordLength || 6))),
+    uninstallAppsDisabled: config.uninstallAppsDisabled,
+    bluetoothDisabled: config.bluetoothDisabled,
+    wifiConfigDisabled: config.wifiConfigDisabled,
+    tetheringConfigDisabled: config.tetheringConfigDisabled,
+    mountPhysicalMediaDisabled: config.mountPhysicalMediaDisabled,
+    safeBootDisabled: config.safeBootDisabled,
+    outgoingBeamDisabled: config.outgoingBeamDisabled,
+    smsDisabled: config.smsDisabled,
+    outgoingCallsDisabled: config.outgoingCallsDisabled,
+    adjustVolumeDisabled: config.adjustVolumeDisabled,
+    addUserDisabled: config.addUserDisabled,
+    removeUserDisabled: config.removeUserDisabled,
+    modifyAccountsDisabled: config.modifyAccountsDisabled,
+    statusBarDisabled: config.statusBarDisabled,
+    passwordRequirements,
+    advancedSecurityOverrides: {
+      untrustedAppsPolicy: config.blockUnknownSources
+        ? 'DISALLOW_INSTALL'
+        : 'ALLOW_INSTALL_DEVICE_WIDE',
     },
-    ...(apps.length > 0 ? { applications: apps } : {}),
   };
+
+  if (config.encryptionPolicy !== 'ENCRYPTION_POLICY_UNSPECIFIED') {
+    payload.encryptionPolicy = config.encryptionPolicy;
+  }
+  if (config.maximumTimeToLockSeconds > 0) {
+    payload.maximumTimeToLock = `${Math.max(30, Math.round(config.maximumTimeToLockSeconds))}s`;
+  }
+  if (config.minimumApiLevel > 0) {
+    payload.minimumApiLevel = Math.round(config.minimumApiLevel);
+  }
+  if (config.locationMode !== 'LOCATION_MODE_UNSPECIFIED') {
+    payload.locationMode = config.locationMode;
+  }
+  if (config.systemUpdateType !== 'SYSTEM_UPDATE_TYPE_UNSPECIFIED') {
+    payload.systemUpdate = { type: config.systemUpdateType };
+  }
+  if (config.stayOnPluggedIn) {
+    payload.stayOnPluggedModes = ['AC', 'USB', 'WIRELESS'];
+  }
+  if (config.playStoreMode !== 'PLAY_STORE_MODE_UNSPECIFIED') {
+    payload.playStoreMode = config.playStoreMode;
+  }
+  if (config.alwaysOnVpnPackage.trim()) {
+    payload.alwaysOnVpnPackage = {
+      packageName: config.alwaysOnVpnPackage.trim(),
+      lockdownEnabled: config.alwaysOnVpnLockdown,
+    };
+  }
+  if (config.kioskPackageName.trim() && (config.kioskDisablePowerMenu || config.kioskDisableStatusBar)) {
+    payload.kioskCustomization = {
+      ...(config.kioskDisablePowerMenu ? { powerButtonActions: 'POWER_BUTTON_BLOCKED' } : {}),
+      ...(config.kioskDisableStatusBar ? { statusBar: 'SYSTEM_INFO_ONLY' } : {}),
+    };
+  }
+  if (config.lockScreenMessage.trim()) {
+    payload.deviceOwnerLockScreenInfo = {
+      defaultMessage: config.lockScreenMessage.trim().slice(0, 240),
+    };
+  }
+  if (config.shortSupportMessage.trim()) {
+    payload.shortSupportMessage = {
+      defaultMessage: config.shortSupportMessage.trim().slice(0, 200),
+    };
+  }
+  if (apps.length > 0) {
+    payload.applications = apps;
+  }
+
+  return payload;
 }
 
 export async function upsertAndroidPolicy(
@@ -489,6 +761,49 @@ export async function createAndroidEnrollmentToken(
       };
       if (!res.ok || !body.value) {
         throw new Error(body.error?.message || `Token creation failed (HTTP ${res.status}).`);
+      }
+      return body;
+    }
+  );
+}
+
+export interface AndroidWebTokenResult {
+  name?: string;
+  value: string;
+  parentFrameUrl?: string;
+}
+
+export async function createAndroidWebToken(
+  accessToken: string,
+  enterpriseName: string,
+  parentFrameUrl: string
+): Promise<AndroidWebTokenResult> {
+  return callJsonApi<AndroidWebTokenResult>(
+    '/api/android-mdm/web-token',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ enterpriseName, parentFrameUrl }),
+    },
+    async () => {
+      const res = await fetch(`${ANDROID_API_BASE}/${enterpriseName}/webTokens`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ parentFrameUrl }),
+      });
+      const body = (await res.json().catch(() => ({}))) as AndroidWebTokenResult & {
+        error?: { message?: string };
+      };
+      if (!res.ok || !body.value) {
+        throw new Error(
+          body.error?.message || `Unable to create Managed Google Play web token (HTTP ${res.status}).`
+        );
       }
       return body;
     }

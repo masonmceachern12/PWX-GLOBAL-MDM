@@ -12,16 +12,19 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Store,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { useAuth } from '../context/AuthContext';
 import {
+  androidPolicyRecordToConfig,
   authorizeAndroidMdm,
   bindAndroidEnterprise,
   createAndroidEnrollmentToken,
   createAndroidSignupUrl,
+  defaultAndroidPolicyConfig,
   fetchMdmCheckinDevices,
   fetchMdmCheckinToken,
   generateAppleMobileConfig,
@@ -42,6 +45,10 @@ import {
 } from '../services/mdmApiService';
 import { formatIsoDate } from '../services/chromeAdminService';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import {
+  ManagedPlayIframeModal,
+  type ManagedPlayTargetBucket,
+} from './ManagedPlayIframeModal';
 
 type ApiTab = 'android' | 'apple' | 'windows' | 'checkin';
 
@@ -122,20 +129,72 @@ export function MdmApisView() {
   const [enrollmentTokenValue, setEnrollmentTokenValue] = useState('');
   const [enrollmentExpiry, setEnrollmentExpiry] = useState('');
 
-  const [policyForm, setPolicyForm] = useState<AndroidPolicyConfig>({
-    id: 'default',
-    passwordQuality: 'NUMERIC_COMPLEX',
-    minPasswordLength: 6,
-    cameraDisabled: false,
-    usbFileTransferDisabled: false,
-    debuggingFeaturesAllowed: false,
-    screenCaptureDisabled: false,
-    factoryResetDisabled: true,
-    installAppsDisabled: false,
-    kioskPackageName: '',
-    forceInstallPackages: [],
-  });
+  const [policyForm, setPolicyForm] = useState<AndroidPolicyConfig>(() =>
+    defaultAndroidPolicyConfig('default')
+  );
   const [forceAppsInput, setForceAppsInput] = useState('');
+  const [blockedAppsInput, setBlockedAppsInput] = useState('');
+  const [availableAppsInput, setAvailableAppsInput] = useState('');
+  const [showRawPolicyJson, setShowRawPolicyJson] = useState(false);
+  const [playModalOpen, setPlayModalOpen] = useState(false);
+  const [playModalBucket, setPlayModalBucket] = useState<ManagedPlayTargetBucket>('force');
+
+  const openPlayPicker = useCallback((bucket: ManagedPlayTargetBucket) => {
+    setPlayModalBucket(bucket);
+    setPlayModalOpen(true);
+  }, []);
+
+  const handleSelectManagedPlayApp = useCallback(
+    (packageName: string, bucket: ManagedPlayTargetBucket) => {
+      const splitList = (raw: string) =>
+        raw
+          .split(/[\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const withoutPkg = (raw: string) => splitList(raw).filter((p) => p !== packageName);
+      const withPkg = (raw: string) => {
+        const current = withoutPkg(raw);
+        return [...current, packageName].join(', ');
+      };
+
+      if (bucket === 'kiosk') {
+        setPolicyForm((prev) => ({ ...prev, kioskPackageName: packageName }));
+        setForceAppsInput((prev) => withoutPkg(prev).join(', '));
+        setBlockedAppsInput((prev) => withoutPkg(prev).join(', '));
+        setAvailableAppsInput((prev) => withoutPkg(prev).join(', '));
+      } else if (bucket === 'force') {
+        setForceAppsInput((prev) => withPkg(prev));
+        setBlockedAppsInput((prev) => withoutPkg(prev).join(', '));
+        setAvailableAppsInput((prev) => withoutPkg(prev).join(', '));
+      } else if (bucket === 'available') {
+        setAvailableAppsInput((prev) => withPkg(prev));
+        setForceAppsInput((prev) => withoutPkg(prev).join(', '));
+        setBlockedAppsInput((prev) => withoutPkg(prev).join(', '));
+      } else if (bucket === 'blocked') {
+        setBlockedAppsInput((prev) => withPkg(prev));
+        setForceAppsInput((prev) => withoutPkg(prev).join(', '));
+        setAvailableAppsInput((prev) => withoutPkg(prev).join(', '));
+      }
+    },
+    []
+  );
+
+  const loadPolicyIntoEditor = useCallback((record: AndroidPolicyRecord) => {
+    const config = androidPolicyRecordToConfig(record);
+    setPolicyForm(config);
+    setForceAppsInput(config.forceInstallPackages.join(', '));
+    setBlockedAppsInput(config.blockedPackages.join(', '));
+    setAvailableAppsInput(config.availablePackages.join(', '));
+    setSelectedPolicyName(record.name);
+  }, []);
+
+  const resetPolicyEditor = useCallback(() => {
+    setPolicyForm(defaultAndroidPolicyConfig('default'));
+    setForceAppsInput('');
+    setBlockedAppsInput('');
+    setAvailableAppsInput('');
+    setSelectedPolicyName('');
+  }, []);
 
   // Apple .mobileconfig state
   const [appleBusy, setAppleBusy] = useState(false);
@@ -216,7 +275,7 @@ export function MdmApisView() {
         setAndroidDevices(devs);
         setAndroidPolicies(pols);
         if (pols.length > 0 && !selectedPolicyName) {
-          setSelectedPolicyName(pols[0].name);
+          loadPolicyIntoEditor(pols[0]);
         }
       }
     } catch (err) {
@@ -224,7 +283,7 @@ export function MdmApisView() {
     } finally {
       setAndroidBusy(false);
     }
-  }, [selectedEnterprise, selectedPolicyName]);
+  }, [selectedEnterprise, selectedPolicyName, loadPolicyIntoEditor]);
 
   const handleAuthorizeAndroid = async () => {
     setAuthorizingAndroid(true);
@@ -312,13 +371,16 @@ export function MdmApisView() {
     setAndroidError(null);
     setFeedback(null);
     try {
-      const forceInstallPackages = forceAppsInput
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const parsePackageList = (raw: string) =>
+        raw
+          .split(/[\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
       const saved = await upsertAndroidPolicy(androidToken, selectedEnterprise, {
         ...policyForm,
-        forceInstallPackages,
+        forceInstallPackages: parsePackageList(forceAppsInput),
+        blockedPackages: parsePackageList(blockedAppsInput),
+        availablePackages: parsePackageList(availableAppsInput),
       });
       setSelectedPolicyName(saved.name);
       setFeedback({ type: 'ok', text: `Saved Android policy ${saved.name}.` });
@@ -635,6 +697,14 @@ export function MdmApisView() {
                   {androidDevices.length} device{androidDevices.length === 1 ? '' : 's'} ·{' '}
                   {androidPolicies.length} polic{androidPolicies.length === 1 ? 'y' : 'ies'}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => openPlayPicker('force')}
+                  className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 whitespace-nowrap shrink-0"
+                >
+                  <Store className="w-3.5 h-3.5" />
+                  <span>Managed Google Play</span>
+                </button>
               </div>
             )}
 
@@ -727,83 +797,381 @@ export function MdmApisView() {
               {/* Real Android Policy Editor */}
               <form
                 onSubmit={handleSaveAndroidPolicy}
-                className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
               >
-                <h2 className="text-sm font-bold text-slate-900">2. Android Policy Controls</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">Policy ID</label>
-                    <input
-                      type="text"
-                      value={policyForm.id}
-                      onChange={(e) => setPolicyForm((p) => ({ ...p, id: e.target.value }))}
-                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-                    />
+                    <h2 className="text-sm font-bold text-slate-900">2. Android Policy Controls</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Configure passcode, encryption, VPN, device restrictions, updates, kiosk mode, apps, and lock screen text.
+                    </p>
                   </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Min Password Length</label>
-                    <input
-                      type="number"
-                      min={4}
-                      max={16}
-                      value={policyForm.minPasswordLength}
-                      onChange={(e) =>
-                        setPolicyForm((p) => ({ ...p, minPasswordLength: Number(e.target.value) }))
-                      }
-                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={resetPolicyEditor}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      New Policy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowRawPolicyJson((prev) => !prev)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {showRawPolicyJson ? 'Hide JSON' : 'Policy JSON'}
+                    </button>
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block font-medium text-slate-700 mb-1">Password Quality</label>
+                </div>
+
+                {androidPolicies.length > 0 && (
+                  <div className="text-xs pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end gap-2">
+                    <div className="flex-1 min-w-0">
+                      <label htmlFor="pwx-load-android-policy" className="block font-medium text-slate-700 mb-1">
+                        Load Existing Google Policy
+                      </label>
+                      <select
+                        id="pwx-load-android-policy"
+                        value={selectedPolicyName}
+                        onChange={(e) => {
+                          const found = androidPolicies.find((pol) => pol.name === e.target.value);
+                          if (found) loadPolicyIntoEditor(found);
+                        }}
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg text-slate-900"
+                      >
+                        <option value="">Select a saved policy...</option>
+                        {androidPolicies.map((pol) => (
+                          <option key={pol.name} value={pol.name}>
+                            {pol.name.split('/').pop()} (v{pol.version || '1'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {showRawPolicyJson && (
+                  <div className="border border-slate-200 rounded-lg bg-slate-50 p-3 space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-700">
+                      {selectedPolicyName
+                        ? `Live Google Policy JSON: ${selectedPolicyName.split('/').pop()}`
+                        : 'Select a saved policy to inspect its live JSON from Google'}
+                    </p>
+                    <pre className="text-[11px] leading-relaxed font-mono text-slate-800 overflow-x-auto max-h-64 overflow-y-auto">
+                      {JSON.stringify(
+                        androidPolicies.find((p) => p.name === selectedPolicyName) || {
+                          note: 'Save this policy to Google Android Management API to inspect its live server JSON.',
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </div>
+                )}
+
+                {/* Passcode, Encryption & Security */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Passcode, Encryption &amp; Security
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Policy ID</label>
+                      <input
+                        type="text"
+                        value={policyForm.id}
+                        onChange={(e) => setPolicyForm((p) => ({ ...p, id: e.target.value }))}
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Min Password Length</label>
+                      <input
+                        type="number"
+                        min={4}
+                        max={16}
+                        value={policyForm.minPasswordLength}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, minPasswordLength: Number(e.target.value) }))
+                        }
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 mb-1">Password Quality</label>
+                      <select
+                        value={policyForm.passwordQuality}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({
+                            ...p,
+                            passwordQuality: e.target.value as AndroidPolicyConfig['passwordQuality'],
+                          }))
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="PASSWORD_QUALITY_UNSPECIFIED">Unspecified (Device Default)</option>
+                        <option value="NUMERIC">Numeric PIN</option>
+                        <option value="NUMERIC_COMPLEX">Numeric Complex (no repeats/sequences)</option>
+                        <option value="ALPHABETIC">Alphabetic</option>
+                        <option value="ALPHANUMERIC">Alphanumeric</option>
+                        <option value="COMPLEX">Complex</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Max Failed Passwords (0 = off)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={policyForm.maximumFailedPasswordsForWipe}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({
+                            ...p,
+                            maximumFailedPasswordsForWipe: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Screen Lock Timeout, sec (0 = off)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={30}
+                        value={policyForm.maximumTimeToLockSeconds}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({
+                            ...p,
+                            maximumTimeToLockSeconds: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Encryption Policy</label>
+                      <select
+                        value={policyForm.encryptionPolicy}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({
+                            ...p,
+                            encryptionPolicy: e.target.value as AndroidPolicyConfig['encryptionPolicy'],
+                          }))
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="ENCRYPTION_POLICY_UNSPECIFIED">Unspecified</option>
+                        <option value="ENABLED_WITHOUT_PASSWORD">Enabled (No Passcode Required)</option>
+                        <option value="ENABLED_WITH_PASSWORD">Enabled (Require Passcode)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Minimum Android API Level (0 = any)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={36}
+                        value={policyForm.minimumApiLevel}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, minimumApiLevel: Number(e.target.value) }))
+                        }
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Always-On VPN Package (optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="com.wireguard.android"
+                        value={policyForm.alwaysOnVpnPackage}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, alwaysOnVpnPackage: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyForm.blockUnknownSources}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, blockUnknownSources: e.target.checked }))
+                        }
+                        className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                      />
+                      <span>Block Unknown Sources (Sideloading)</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyForm.alwaysOnVpnLockdown}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, alwaysOnVpnLockdown: e.target.checked }))
+                        }
+                        className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                      />
+                      <span>VPN Lockdown (Block Non-VPN Traffic)</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Hardware & System Restrictions */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Hardware &amp; System Restrictions
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
+                    {(
+                      [
+                        ['cameraDisabled', 'Disable Camera'],
+                        ['usbFileTransferDisabled', 'Block USB File Transfer'],
+                        ['screenCaptureDisabled', 'Block Screenshots'],
+                        ['factoryResetDisabled', 'Disable Factory Reset'],
+                        ['installAppsDisabled', 'Block User App Installs'],
+                        ['uninstallAppsDisabled', 'Block App Uninstalls'],
+                        ['debuggingFeaturesAllowed', 'Allow USB Debugging (ADB)'],
+                        ['bluetoothDisabled', 'Disable Bluetooth'],
+                        ['wifiConfigDisabled', 'Lock Wi-Fi Configuration'],
+                        ['tetheringConfigDisabled', 'Disable Hotspot / Tethering'],
+                        ['mountPhysicalMediaDisabled', 'Block SD Card / USB Media'],
+                        ['safeBootDisabled', 'Disable Safe Boot'],
+                        ['outgoingBeamDisabled', 'Disable NFC Beam'],
+                        ['smsDisabled', 'Disable SMS'],
+                        ['outgoingCallsDisabled', 'Disable Outgoing Calls'],
+                        ['adjustVolumeDisabled', 'Lock Volume Adjustment'],
+                        ['addUserDisabled', 'Disable Adding Users'],
+                        ['removeUserDisabled', 'Disable Removing Users'],
+                        ['modifyAccountsDisabled', 'Lock Account Changes'],
+                        ['statusBarDisabled', 'Disable Status Bar'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={policyForm[field]}
+                          onChange={(e) =>
+                            setPolicyForm((p) => ({ ...p, [field]: e.target.checked }))
+                          }
+                          className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="pt-1">
+                    <label className="block font-medium text-slate-700 mb-1">Location Mode</label>
                     <select
-                      value={policyForm.passwordQuality}
+                      value={policyForm.locationMode}
                       onChange={(e) =>
                         setPolicyForm((p) => ({
                           ...p,
-                          passwordQuality: e.target.value as AndroidPolicyConfig['passwordQuality'],
+                          locationMode: e.target.value as AndroidPolicyConfig['locationMode'],
                         }))
                       }
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
                     >
-                      <option value="NUMERIC">Numeric PIN</option>
-                      <option value="NUMERIC_COMPLEX">Numeric Complex (no repeats/sequences)</option>
-                      <option value="ALPHABETIC">Alphabetic</option>
-                      <option value="ALPHANUMERIC">Alphanumeric</option>
-                      <option value="COMPLEX">Complex</option>
+                      <option value="LOCATION_MODE_UNSPECIFIED">Unspecified</option>
+                      <option value="LOCATION_USER_CHOICE">User Choice</option>
+                      <option value="LOCATION_ENFORCED">Enforce On</option>
+                      <option value="LOCATION_DISABLED">Disabled</option>
                     </select>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-700 pt-1">
-                  {(
-                    [
-                      ['cameraDisabled', 'Disable Camera'],
-                      ['usbFileTransferDisabled', 'Block USB File Transfer'],
-                      ['screenCaptureDisabled', 'Block Screenshots'],
-                      ['factoryResetDisabled', 'Disable Factory Reset'],
-                      ['installAppsDisabled', 'Block User App Installs'],
-                      ['debuggingFeaturesAllowed', 'Allow USB Debugging (ADB)'],
-                    ] as const
-                  ).map(([field, label]) => (
-                    <label key={field} className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={policyForm[field]}
+                {/* System Updates & Power */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    System Updates, Power &amp; Play Store
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">System Update Mode</label>
+                      <select
+                        value={policyForm.systemUpdateType}
                         onChange={(e) =>
-                          setPolicyForm((p) => ({ ...p, [field]: e.target.checked }))
+                          setPolicyForm((p) => ({
+                            ...p,
+                            systemUpdateType: e.target.value as AndroidPolicyConfig['systemUpdateType'],
+                          }))
                         }
-                        className="rounded border-slate-300 text-green-800 focus:ring-green-800"
-                      />
-                      <span>{label}</span>
-                    </label>
-                  ))}
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="SYSTEM_UPDATE_TYPE_UNSPECIFIED">Unspecified</option>
+                        <option value="AUTOMATIC">Automatic (ASAP)</option>
+                        <option value="WINDOWED">Windowed (Maintenance)</option>
+                        <option value="POSTPONE">Postpone (Up to 30 days)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Play Store Mode</label>
+                      <select
+                        value={policyForm.playStoreMode}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({
+                            ...p,
+                            playStoreMode: e.target.value as AndroidPolicyConfig['playStoreMode'],
+                          }))
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="PLAY_STORE_MODE_UNSPECIFIED">Unspecified</option>
+                        <option value="WHITELIST">Allowlist Only (WHITELIST)</option>
+                        <option value="BLACKLIST">All Except Blocked (BLACKLIST)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={policyForm.stayOnPluggedIn}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({ ...p, stayOnPluggedIn: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>Stay Awake While Plugged In (AC / USB / Wireless)</span>
+                  </label>
                 </div>
 
-                <div className="space-y-3 pt-1 text-xs">
+                {/* Kiosk, Apps & Support Messaging */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Kiosk Mode, Apps &amp; Lock Screen Messages
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => openPlayPicker('force')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-green-900 bg-green-50 border border-green-200 rounded-md hover:bg-green-100 whitespace-nowrap shrink-0"
+                    >
+                      <Store className="w-3.5 h-3.5" />
+                      <span>Browse Managed Google Play</span>
+                    </button>
+                  </div>
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">
-                      Kiosk App Package Name (optional)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-medium text-slate-700">
+                        Kiosk App Package Name (optional)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('kiosk')}
+                        className="text-[11px] font-semibold text-green-800 hover:underline whitespace-nowrap"
+                      >
+                        Pick from Play
+                      </button>
+                    </div>
                     <input
                       type="text"
                       placeholder="com.android.chrome"
@@ -814,10 +1182,43 @@ export function MdmApisView() {
                       className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
                     />
                   </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">
-                      Force-Installed Play Store Packages (comma or newline separated)
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyForm.kioskDisablePowerMenu}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, kioskDisablePowerMenu: e.target.checked }))
+                        }
+                        className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                      />
+                      <span>Kiosk: Disable Power Menu</span>
                     </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyForm.kioskDisableStatusBar}
+                        onChange={(e) =>
+                          setPolicyForm((p) => ({ ...p, kioskDisableStatusBar: e.target.checked }))
+                        }
+                        className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                      />
+                      <span>Kiosk: Restrict Status Bar</span>
+                    </label>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-medium text-slate-700">
+                        Force-Installed Play Store Packages (comma or newline separated)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('force')}
+                        className="text-[11px] font-semibold text-green-800 hover:underline whitespace-nowrap"
+                      >
+                        Pick from Play
+                      </button>
+                    </div>
                     <textarea
                       rows={2}
                       placeholder="com.android.chrome, com.google.android.apps.docs"
@@ -826,15 +1227,89 @@ export function MdmApisView() {
                       className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
                     />
                   </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-medium text-slate-700">
+                        Blocked App Packages (comma or newline separated)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('blocked')}
+                        className="text-[11px] font-semibold text-green-800 hover:underline whitespace-nowrap"
+                      >
+                        Pick from Play
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      placeholder="com.zhiliaoapp.musically, com.facebook.katana"
+                      value={blockedAppsInput}
+                      onChange={(e) => setBlockedAppsInput(e.target.value)}
+                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-medium text-slate-700">
+                        Available (Optional) App Packages (comma or newline separated)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('available')}
+                        className="text-[11px] font-semibold text-green-800 hover:underline whitespace-nowrap"
+                      >
+                        Pick from Play
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      placeholder="com.slack, com.google.android.gm"
+                      value={availableAppsInput}
+                      onChange={(e) => setAvailableAppsInput(e.target.value)}
+                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Lock Screen Message (optional, max 240 chars)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      placeholder="Property of PWX Global. If found, contact IT support."
+                      value={policyForm.lockScreenMessage}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({ ...p, lockScreenMessage: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Short Support Message (optional, max 200 chars)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      placeholder="This setting is managed by PWX Global IT."
+                      value={policyForm.shortSupportMessage}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({ ...p, shortSupportMessage: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={androidBusy}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50"
-                >
-                  Save Policy to Google Android API
-                </button>
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={androidBusy}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50"
+                  >
+                    Save Policy to Google Android API
+                  </button>
+                </div>
               </form>
 
               {/* Real QR Enrollment Generator */}
@@ -1346,6 +1821,17 @@ export function MdmApisView() {
             <code>{sampleCurl}</code>
           </pre>
         </section>
+      )}
+
+      {androidToken && selectedEnterprise && (
+        <ManagedPlayIframeModal
+          isOpen={playModalOpen}
+          accessToken={androidToken}
+          enterpriseName={selectedEnterprise}
+          initialBucket={playModalBucket}
+          onClose={() => setPlayModalOpen(false)}
+          onSelectApp={handleSelectManagedPlayApp}
+        />
       )}
     </div>
   );
