@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   Users,
   Puzzle,
+  Server,
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import { handleFirestoreError, OperationType } from './lib/firebase';
@@ -38,11 +39,13 @@ import { EnrollmentView } from './components/EnrollmentView';
 import { AuditLogView } from './components/AuditLogView';
 import { DeviceInspectorDrawer } from './components/DeviceInspectorDrawer';
 import { EnrollDeviceModal } from './components/EnrollDeviceModal';
+import { MdmApisView } from './components/MdmApisView';
 
 type SectionTab =
   | 'chrome-console'
   | 'chrome-users'
   | 'chrome-extension'
+  | 'mdm-apis'
   | 'devices'
   | 'policies'
   | 'apps'
@@ -253,6 +256,7 @@ export default function App() {
     { id: 'chrome-console', label: 'Managed Profiles' },
     { id: 'chrome-users', label: 'Users' },
     { id: 'chrome-extension', label: 'Extension' },
+    { id: 'mdm-apis', label: 'MDM APIs' },
     { id: 'devices', label: 'Devices' },
     { id: 'audit', label: 'Audit Log' },
   ];
@@ -272,8 +276,9 @@ export default function App() {
     id: SectionTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
-    count: number;
+    count?: number;
   }> = [
+    { id: 'mdm-apis', label: 'MDM APIs', icon: Server },
     { id: 'devices', label: 'Devices', icon: Laptop, count: devices.length },
     { id: 'policies', label: 'Policies', icon: ShieldCheck, count: policies.length },
     { id: 'apps', label: 'Applications', icon: AppWindow, count: apps.length },
@@ -392,9 +397,11 @@ export default function App() {
                       <Icon className={`w-4 h-4 ${active ? 'text-green-800' : 'text-slate-400'}`} />
                       <span>{item.label}</span>
                     </span>
-                    <span className="font-mono text-xs text-slate-400 tabular-nums">
-                      {item.count}
-                    </span>
+                    {typeof item.count === 'number' && (
+                      <span className="font-mono text-xs text-slate-400 tabular-nums">
+                        {item.count}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -506,6 +513,8 @@ export default function App() {
               onFleetCountsChange={handleFleetCountsChange}
             />
           </div>
+
+          {activeTab === 'mdm-apis' && <MdmApisView />}
 
           {activeTab === 'devices' && (
             <DevicesView

@@ -19,6 +19,18 @@ import {
   verifyFirebaseIdToken,
   verifySyncToken,
 } from './server/chromeExtension.ts';
+import {
+  ALLOWED_ANDROID_COMMANDS,
+  buildAppleMobileConfigXml,
+  buildWindowsEnrollmentScript,
+  isValidDeviceName,
+  isValidEnterpriseName,
+  listMdmCheckins,
+  mintMdmCheckinToken,
+  recordMdmCheckin,
+  sanitizePolicyId,
+  verifyMdmCheckinToken,
+} from './server/mdmApi.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -435,6 +447,457 @@ async function startServer() {
       profilesError,
       needsReauth,
     });
+  });
+
+  // =========================================================================
+  // Android Management API Proxy (pass-through user OAuth Bearer token)
+  // =========================================================================
+
+  const ANDROID_API_BASE = 'https://androidmanagement.googleapis.com/v1';
+
+  const extractBearer = (req: Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token || token.length > 4096) return null;
+    return token;
+  };
+
+  app.get('/api/android-mdm/enterprises', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const projectId =
+      typeof req.query.projectId === 'string' && /^[a-z0-9-]{4,64}$/.test(req.query.projectId)
+        ? req.query.projectId
+        : FIREBASE_PROJECT_ID;
+    try {
+      const upstream = await fetch(
+        `${ANDROID_API_BASE}/enterprises?projectId=${encodeURIComponent(projectId)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to reach Android Management API.',
+      });
+    }
+  });
+
+  app.post('/api/android-mdm/signup-url', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as { projectId?: unknown; callbackUrl?: unknown };
+    const projectId =
+      typeof body.projectId === 'string' && /^[a-z0-9-]{4,64}$/.test(body.projectId)
+        ? body.projectId
+        : FIREBASE_PROJECT_ID;
+    const callbackUrl = typeof body.callbackUrl === 'string' ? body.callbackUrl.trim() : '';
+    if (!/^https?:\/\//i.test(callbackUrl)) {
+      res.status(400).json({ error: 'A valid http/https callbackUrl is required.' });
+      return;
+    }
+    try {
+      const qs = new URLSearchParams({ projectId, callbackUrl }).toString();
+      const upstream = await fetch(`${ANDROID_API_BASE}/signupUrls?${qs}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to reach Android Management API.',
+      });
+    }
+  });
+
+  app.post('/api/android-mdm/enterprises', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      projectId?: unknown;
+      signupUrlName?: unknown;
+      enterpriseToken?: unknown;
+      enterpriseDisplayName?: unknown;
+    };
+    const projectId =
+      typeof body.projectId === 'string' && /^[a-z0-9-]{4,64}$/.test(body.projectId)
+        ? body.projectId
+        : FIREBASE_PROJECT_ID;
+    const signupUrlName = typeof body.signupUrlName === 'string' ? body.signupUrlName.trim() : '';
+    const enterpriseToken =
+      typeof body.enterpriseToken === 'string' ? body.enterpriseToken.trim() : '';
+    if (!/^signupUrls\/[a-zA-Z0-9_-]+$/.test(signupUrlName) || !enterpriseToken) {
+      res.status(400).json({ error: 'Valid signupUrlName and enterpriseToken are required.' });
+      return;
+    }
+    const displayName =
+      typeof body.enterpriseDisplayName === 'string' && body.enterpriseDisplayName.trim()
+        ? body.enterpriseDisplayName.trim().slice(0, 80)
+        : 'PWX Global Android MDM';
+    try {
+      const qs = new URLSearchParams({
+        projectId,
+        signupUrlName,
+        enterpriseToken,
+      }).toString();
+      const upstream = await fetch(`${ANDROID_API_BASE}/enterprises?${qs}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ enterpriseDisplayName: displayName }),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to bind Android Enterprise.',
+      });
+    }
+  });
+
+  app.get('/api/android-mdm/devices', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const enterpriseName =
+      typeof req.query.enterpriseName === 'string' ? req.query.enterpriseName.trim() : '';
+    if (!isValidEnterpriseName(enterpriseName)) {
+      res.status(400).json({ error: 'Valid enterpriseName is required.' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${enterpriseName}/devices?pageSize=100`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch Android devices.',
+      });
+    }
+  });
+
+  app.post('/api/android-mdm/devices/command', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      deviceName?: unknown;
+      command?: { type?: unknown; [key: string]: unknown };
+    };
+    const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim() : '';
+    const cmdType = typeof body.command?.type === 'string' ? body.command.type.trim() : '';
+    if (!isValidDeviceName(deviceName) || !ALLOWED_ANDROID_COMMANDS.has(cmdType)) {
+      res.status(400).json({ error: 'Valid deviceName and supported command type are required.' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${deviceName}:issueCommand`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body.command),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to issue Android device command.',
+      });
+    }
+  });
+
+  app.post('/api/android-mdm/devices/wipe', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as { deviceName?: unknown; preserveResetProtection?: unknown };
+    const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim() : '';
+    if (!isValidDeviceName(deviceName)) {
+      res.status(400).json({ error: 'Valid deviceName is required.' });
+      return;
+    }
+    const qs = body.preserveResetProtection
+      ? '?wipeDataFlags=PRESERVE_RESET_PROTECTION_DATA'
+      : '';
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${deviceName}${qs}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to wipe Android device.',
+      });
+    }
+  });
+
+  app.get('/api/android-mdm/policies', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const enterpriseName =
+      typeof req.query.enterpriseName === 'string' ? req.query.enterpriseName.trim() : '';
+    if (!isValidEnterpriseName(enterpriseName)) {
+      res.status(400).json({ error: 'Valid enterpriseName is required.' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${enterpriseName}/policies`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch Android policies.',
+      });
+    }
+  });
+
+  app.put('/api/android-mdm/policies', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      enterpriseName?: unknown;
+      policyId?: unknown;
+      policy?: unknown;
+    };
+    const enterpriseName =
+      typeof body.enterpriseName === 'string' ? body.enterpriseName.trim() : '';
+    const policyId = sanitizePolicyId(typeof body.policyId === 'string' ? body.policyId : 'default');
+    if (!isValidEnterpriseName(enterpriseName) || !body.policy || typeof body.policy !== 'object') {
+      res.status(400).json({ error: 'Valid enterpriseName and policy object are required.' });
+      return;
+    }
+    try {
+      const upstream = await fetch(
+        `${ANDROID_API_BASE}/${enterpriseName}/policies/${encodeURIComponent(policyId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(body.policy),
+        }
+      );
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to save Android policy.',
+      });
+    }
+  });
+
+  app.post('/api/android-mdm/enrollment-tokens', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing Google access token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      enterpriseName?: unknown;
+      policyName?: unknown;
+      durationSeconds?: unknown;
+    };
+    const enterpriseName =
+      typeof body.enterpriseName === 'string' ? body.enterpriseName.trim() : '';
+    const policyName = typeof body.policyName === 'string' ? body.policyName.trim() : '';
+    if (!isValidEnterpriseName(enterpriseName) || !policyName.startsWith(`${enterpriseName}/policies/`)) {
+      res.status(400).json({ error: 'Valid enterpriseName and matching policyName are required.' });
+      return;
+    }
+    const duration =
+      typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
+        ? Math.max(300, Math.min(2592000, Math.round(body.durationSeconds)))
+        : 604800;
+    try {
+      const upstream = await fetch(`${ANDROID_API_BASE}/${enterpriseName}/enrollmentTokens`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          policyName,
+          duration: `${duration}s`,
+        }),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to create Android enrollment token.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // Apple .mobileconfig Profile Generator (Firebase-authenticated)
+  // =========================================================================
+
+  app.post('/api/apple-mdm/profile', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as Record<string, unknown>;
+      const xml = buildAppleMobileConfigXml({
+        organization: String(body.organization || 'PWX Global'),
+        displayName: String(body.displayName || 'PWX Global MDM Baseline'),
+        identifierPrefix: String(body.identifierPrefix || 'com.pwxglobal.mdm'),
+        requirePasscode: body.requirePasscode !== false,
+        minPasscodeLength: Number(body.minPasscodeLength || 6),
+        maxInactivityMinutes: Number(body.maxInactivityMinutes || 5),
+        disableCamera: Boolean(body.disableCamera),
+        disableAppInstall: Boolean(body.disableAppInstall),
+        requireEncryptedBackup: Boolean(body.requireEncryptedBackup),
+        wifiSsid: typeof body.wifiSsid === 'string' ? body.wifiSsid : undefined,
+        wifiPassword: typeof body.wifiPassword === 'string' ? body.wifiPassword : undefined,
+        mdmServerUrl: typeof body.mdmServerUrl === 'string' ? body.mdmServerUrl : undefined,
+        apnsTopic: typeof body.apnsTopic === 'string' ? body.apnsTopic : undefined,
+      });
+      res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-mdm.mobileconfig"');
+      res.send(xml);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to generate Apple profile.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // Universal Cross-Platform MDM Check-In & Windows Script APIs
+  // =========================================================================
+
+  app.get('/api/mdm/checkin/token', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const token = mintMdmCheckinToken(uid);
+      const origin = resolveRequestOrigin(
+        req,
+        typeof req.query.o === 'string' ? req.query.o : undefined
+      );
+      res.json({
+        token,
+        checkinUrl: `${origin}/api/mdm/checkin`,
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to issue check-in token.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/checkin/devices', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ devices: listMdmCheckins(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to list checked-in devices.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/checkin', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const record = recordMdmCheckin(ownerId, body, req.ip || '—');
+      res.json({ ok: true, record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid check-in payload.',
+      });
+    }
+  });
+
+  app.post('/api/windows-mdm/script', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as {
+        serverOrigin?: unknown;
+        enforceScreenLock?: unknown;
+        screenLockMinutes?: unknown;
+      };
+      const origin = resolveRequestOrigin(
+        req,
+        typeof body.serverOrigin === 'string' ? body.serverOrigin : undefined
+      );
+      const checkinToken = mintMdmCheckinToken(uid);
+      const script = buildWindowsEnrollmentScript({
+        serverOrigin: origin,
+        checkinToken,
+        enforceScreenLock: body.enforceScreenLock !== false,
+        screenLockMinutes: Number(body.screenLockMinutes || 10),
+      });
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-enroll.ps1"');
+      res.send(script);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to generate Windows script.';
+      res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {
