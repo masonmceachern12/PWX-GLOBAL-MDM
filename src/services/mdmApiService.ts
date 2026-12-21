@@ -1,3 +1,5 @@
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 import { requestChromeAdminTokenWithClientId } from '../lib/gsi';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -16,13 +18,27 @@ export function clearCachedAndroidMdmToken(): void {
 }
 
 export async function authorizeAndroidMdm(customClientId?: string): Promise<string> {
-  const clientId = (customClientId?.trim() || firebaseConfig.oAuthClientId || '').trim();
-  if (!clientId || !clientId.endsWith('.apps.googleusercontent.com')) {
-    throw new Error('No valid Google Web OAuth Client ID is configured.');
+  if (customClientId?.trim()) {
+    const token = await requestChromeAdminTokenWithClientId(customClientId.trim(), [
+      ANDROID_MDM_SCOPE,
+    ]);
+    cachedAndroidToken = token;
+    return token;
   }
-  const token = await requestChromeAdminTokenWithClientId(clientId, [ANDROID_MDM_SCOPE]);
-  cachedAndroidToken = token;
-  return token;
+
+  // Use Firebase Auth popup so it routes through firebaseapp.com/__/auth/handler
+  // and works on every Firebase Authorized Domain without extra JS origins.
+  const provider = new GoogleAuthProvider();
+  provider.addScope(ANDROID_MDM_SCOPE);
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  const result = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Google did not return an Android Management access token.');
+  }
+  cachedAndroidToken = credential.accessToken;
+  return credential.accessToken;
 }
 
 export interface AndroidEnterprise {
