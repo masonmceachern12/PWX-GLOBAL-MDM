@@ -62,7 +62,13 @@ function sortByCreatedAtDesc<T extends { createdAt?: { toMillis: () => number } 
 
 export default function App() {
   const { user, profile, authReady, signOutUser, refreshProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState<SectionTab>('chrome-console');
+  const [activeTab, setActiveTab] = useState<SectionTab>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('enterpriseToken')) return 'mdm-apis';
+    }
+    return 'chrome-console';
+  });
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [policies, setPolicies] = useState<CompliancePolicy[]>([]);

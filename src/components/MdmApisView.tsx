@@ -47,6 +47,23 @@ type ApiTab = 'android' | 'apple' | 'windows' | 'checkin';
 
 const ANDROID_ENABLE_URL = `https://console.cloud.google.com/apis/library/androidmanagement.googleapis.com?project=${firebaseConfig.projectId}`;
 const ENTERPRISE_STORAGE_KEY = 'pwx_android_mdm_enterprise';
+const SIGNUP_URL_NAME_STORAGE_KEY = 'pwx_android_signup_url_name';
+const PENDING_ENTERPRISE_TOKEN_KEY = 'pwx_android_pending_enterprise_token';
+
+function extractEnterpriseToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('enterpriseToken=')) {
+    try {
+      const url = new URL(trimmed);
+      return url.searchParams.get('enterpriseToken')?.trim() || trimmed;
+    } catch {
+      const match = trimmed.match(/enterpriseToken=([^&\s]+)/);
+      if (match?.[1]) return decodeURIComponent(match[1]);
+    }
+  }
+  return trimmed;
+}
 
 function triggerDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
@@ -77,9 +94,25 @@ export function MdmApisView() {
       return '';
     }
   });
-  const [signupUrlName, setSignupUrlName] = useState('');
+  const [signupUrlName, setSignupUrlName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SIGNUP_URL_NAME_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [signupUrl, setSignupUrl] = useState('');
-  const [enterpriseTokenInput, setEnterpriseTokenInput] = useState('');
+  const [enterpriseTokenInput, setEnterpriseTokenInput] = useState<string>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const fromUrl = new URLSearchParams(window.location.search).get('enterpriseToken');
+        if (fromUrl) return fromUrl;
+      }
+      return sessionStorage.getItem(PENDING_ENTERPRISE_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [enterpriseDisplayName, setEnterpriseDisplayName] = useState('PWX Global Android MDM');
 
   const [androidDevices, setAndroidDevices] = useState<AndroidDevice[]>([]);
@@ -150,6 +183,15 @@ export function MdmApisView() {
     if (token) {
       setEnterpriseTokenInput(token);
       setTab('android');
+      try {
+        sessionStorage.setItem(PENDING_ENTERPRISE_TOKEN_KEY, token);
+      } catch {
+        // Ignore storage error
+      }
+      setFeedback({
+        type: 'ok',
+        text: 'Enterprise token captured from Google! Click Connect Android API (if needed), then click Complete Enterprise Binding.',
+      });
     }
   }, []);
 
@@ -210,9 +252,14 @@ export function MdmApisView() {
       const result = await createAndroidSignupUrl(androidToken, callbackUrl);
       setSignupUrlName(result.name);
       setSignupUrl(result.url);
+      try {
+        localStorage.setItem(SIGNUP_URL_NAME_STORAGE_KEY, result.name);
+      } catch {
+        // Ignore storage error
+      }
       setFeedback({
         type: 'ok',
-        text: 'Generated Google Android Enterprise signup URL. Open it, complete registration, and paste the returned enterpriseToken below.',
+        text: 'Generated Google Android Enterprise signup URL. Open it, click Continue, and you will be redirected straight back here to finish binding.',
       });
     } catch (err) {
       setAndroidError(err instanceof Error ? err.message : 'Unable to create signup URL.');
@@ -223,23 +270,32 @@ export function MdmApisView() {
 
   const handleBindEnterprise = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!androidToken || !signupUrlName || !enterpriseTokenInput.trim()) return;
+    const cleanedToken = extractEnterpriseToken(enterpriseTokenInput);
+    if (!androidToken || !signupUrlName || !cleanedToken) return;
     setAndroidBusy(true);
     setAndroidError(null);
     try {
       const ent = await bindAndroidEnterprise(androidToken, {
         signupUrlName,
-        enterpriseToken: enterpriseTokenInput.trim(),
+        enterpriseToken: cleanedToken,
         displayName: enterpriseDisplayName,
       });
       setSelectedEnterprise(ent.name);
       try {
         localStorage.setItem(ENTERPRISE_STORAGE_KEY, ent.name);
+        localStorage.removeItem(SIGNUP_URL_NAME_STORAGE_KEY);
+        sessionStorage.removeItem(PENDING_ENTERPRISE_TOKEN_KEY);
       } catch {
         // Ignore storage error
       }
+      if (typeof window !== 'undefined' && window.location.search.includes('enterpriseToken=')) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('enterpriseToken');
+        window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      }
       setEnterpriseTokenInput('');
       setSignupUrl('');
+      setSignupUrlName('');
       setFeedback({ type: 'ok', text: `Bound Android Enterprise ${ent.name}.` });
       await loadAndroidData(androidToken, ent.name);
     } catch (err) {
@@ -635,13 +691,13 @@ export function MdmApisView() {
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
-                        enterpriseToken
+                        enterpriseToken (or full callback URL)
                       </label>
                       <input
                         type="text"
                         value={enterpriseTokenInput}
                         onChange={(e) => setEnterpriseTokenInput(e.target.value)}
-                        placeholder="Paste token from callback URL"
+                        placeholder="Auto-filled from callback URL"
                         className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                       />
                     </div>
@@ -654,6 +710,14 @@ export function MdmApisView() {
                     </button>
                   </form>
                 )}
+              </div>
+            )}
+
+            {!androidToken && enterpriseTokenInput && (
+              <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-green-900 bg-green-50 border border-green-200 rounded-lg p-3">
+                <span>
+                  <strong>Enterprise token captured!</strong> Click <strong>Connect Android API</strong> above (with <strong>gsuite@cloud.pwxglobal.co.uk</strong>) to finish binding your domain.
+                </span>
               </div>
             )}
           </section>
