@@ -8,9 +8,13 @@ interface ManagedPlayIframeModalProps {
   isOpen: boolean;
   accessToken: string;
   enterpriseName: string;
+  mode?: 'store' | 'mcm';
+  packageName?: string;
+  title?: string;
   initialBucket?: ManagedPlayTargetBucket;
   onClose: () => void;
   onSelectApp: (packageName: string, bucket: ManagedPlayTargetBucket) => void;
+  onConfigUpdated?: (packageName: string, mcmId: string, configName?: string) => void;
 }
 
 interface GapiIframeHandle {
@@ -122,6 +126,14 @@ function extractPackageName(event: Record<string, unknown>): string | null {
   return cleaned;
 }
 
+function extractMcmId(event: Record<string, unknown>): string | null {
+  const raw = typeof event.mcmId === 'string' ? event.mcmId.trim() : '';
+  if (!/^[a-zA-Z0-9._-]{1,128}$/.test(raw)) {
+    return null;
+  }
+  return raw;
+}
+
 const BUCKET_OPTIONS: ReadonlyArray<{ id: ManagedPlayTargetBucket; label: string }> = [
   { id: 'force', label: 'Force Install' },
   { id: 'available', label: 'Available' },
@@ -133,19 +145,25 @@ export function ManagedPlayIframeModal({
   isOpen,
   accessToken,
   enterpriseName,
+  mode = 'store',
+  packageName,
+  title,
   initialBucket = 'force',
   onClose,
   onSelectApp,
+  onConfigUpdated,
 }: ManagedPlayIframeModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const targetBucketRef = useRef<ManagedPlayTargetBucket>(initialBucket);
   const onSelectAppRef = useRef(onSelectApp);
+  const onConfigUpdatedRef = useRef(onConfigUpdated);
 
   const [targetBucket, setTargetBucket] = useState<ManagedPlayTargetBucket>(initialBucket);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [addedApps, setAddedApps] = useState<Array<{ pkg: string; bucket: ManagedPlayTargetBucket }>>([]);
+  const [savedConfig, setSavedConfig] = useState<{ mcmId: string; name?: string } | null>(null);
 
   useEffect(() => {
     setTargetBucket(initialBucket);
@@ -160,10 +178,19 @@ export function ManagedPlayIframeModal({
     onSelectAppRef.current = onSelectApp;
   }, [onSelectApp]);
 
+  useEffect(() => {
+    onConfigUpdatedRef.current = onConfigUpdated;
+  }, [onConfigUpdated]);
+
   const initPlayIframe = useCallback(async () => {
     if (!isOpen || !accessToken || !enterpriseName) return;
     if (window.location.protocol !== 'https:') {
       setError('Managed Google Play requires an HTTPS URL to embed safely.');
+      return;
+    }
+
+    if (mode === 'mcm' && (!packageName || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,148}$/.test(packageName))) {
+      setError('A valid Android package name is required to open Managed Configurations.');
       return;
     }
 
@@ -181,9 +208,14 @@ export function ManagedPlayIframeModal({
 
       container.replaceChildren();
 
-      const iframeUrl = `https://play.google.com/work/embedded/search?token=${encodeURIComponent(
-        webToken.value
-      )}&mode=SELECT`;
+      const iframeUrl =
+        mode === 'mcm' && packageName
+          ? `https://play.google.com/managed/mcm?token=${encodeURIComponent(
+              webToken.value
+            )}&packageName=${encodeURIComponent(packageName)}`
+          : `https://play.google.com/work/embedded/search?token=${encodeURIComponent(
+              webToken.value
+            )}&mode=SELECT`;
 
       const iframe = gapi.iframes.getContext().openChild({
         url: iframeUrl,
@@ -194,34 +226,51 @@ export function ManagedPlayIframeModal({
         },
       });
 
-      iframe.register(
-        'onproductselect',
-        (event: Record<string, unknown>) => {
-          const pkg = extractPackageName(event || {});
-          if (!pkg) return;
-          const bucket = targetBucketRef.current;
-          onSelectAppRef.current(pkg, bucket);
-          setAddedApps((prev) => {
-            const filtered = prev.filter((item) => item.pkg !== pkg);
-            return [{ pkg, bucket }, ...filtered].slice(0, 12);
-          });
-        },
-        gapi.iframes.CROSS_ORIGIN_IFRAMES_FILTER
-      );
+      if (mode === 'mcm' && packageName) {
+        iframe.register(
+          'onconfigupdated',
+          (event: Record<string, unknown>) => {
+            const mcmId = extractMcmId(event || {});
+            if (!mcmId) return;
+            const name = typeof event.name === 'string' ? event.name.trim() : undefined;
+            setSavedConfig({ mcmId, name });
+            onConfigUpdatedRef.current?.(packageName, mcmId, name);
+          },
+          gapi.iframes.CROSS_ORIGIN_IFRAMES_FILTER
+        );
+      } else {
+        iframe.register(
+          'onproductselect',
+          (event: Record<string, unknown>) => {
+            const pkg = extractPackageName(event || {});
+            if (!pkg) return;
+            const bucket = targetBucketRef.current;
+            onSelectAppRef.current(pkg, bucket);
+            setAddedApps((prev) => {
+              const filtered = prev.filter((item) => item.pkg !== pkg);
+              return [{ pkg, bucket }, ...filtered].slice(0, 12);
+            });
+          },
+          gapi.iframes.CROSS_ORIGIN_IFRAMES_FILTER
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
+          : mode === 'mcm'
+          ? 'Unable to open Managed Configurations.'
           : 'Unable to open Managed Google Play store.'
       );
     } finally {
       setLoading(false);
     }
-  }, [isOpen, accessToken, enterpriseName]);
+  }, [isOpen, accessToken, enterpriseName, mode, packageName]);
 
   useEffect(() => {
     if (!isOpen) {
       setAddedApps([]);
+      setSavedConfig(null);
       setError(null);
       containerRef.current?.replaceChildren();
       return;
@@ -260,31 +309,42 @@ export function ManagedPlayIframeModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 truncate">
-                Managed Google Play
+                {title || (mode === 'mcm' ? 'Managed Configurations' : 'Managed Google Play')}
               </h2>
               <p className="text-[11px] text-slate-500 truncate">
-                Click <strong className="font-semibold text-slate-700">Select</strong> on any app to add it to your policy draft, then save the policy.
+                {mode === 'mcm' ? (
+                  <>
+                    Create or update a configuration profile for{' '}
+                    <span className="font-mono text-slate-700">{packageName}</span>, then save your policy.
+                  </>
+                ) : (
+                  <>
+                    Click <strong className="font-semibold text-slate-700">Select</strong> on any app to add it to your policy draft, then save the policy.
+                  </>
+                )}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200">
-              {BUCKET_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setTargetBucket(opt.id)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    targetBucket === opt.id
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {mode === 'store' && (
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+                {BUCKET_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTargetBucket(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      targetBucket === opt.id
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
@@ -352,7 +412,24 @@ export function ManagedPlayIframeModal({
 
         {/* Footer confirmation bar */}
         <div className="px-4 sm:px-5 py-2.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          {addedApps.length === 0 ? (
+          {mode === 'mcm' ? (
+            savedConfig ? (
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="inline-flex items-center gap-1 font-semibold text-green-800 shrink-0">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Saved profile:</span>
+                </span>
+                <span className="font-mono text-slate-700 truncate">
+                  {savedConfig.name ? `${savedConfig.name} (${savedConfig.mcmId})` : savedConfig.mcmId}
+                </span>
+              </div>
+            ) : (
+              <span className="text-slate-500">
+                Save a profile inside Google&apos;s form to automatically link its template ID to{' '}
+                <span className="font-mono text-slate-700">{packageName}</span>.
+              </span>
+            )
+          ) : addedApps.length === 0 ? (
             <span className="text-slate-500">
               Adding selected apps to:{' '}
               <strong className="font-semibold text-slate-800">

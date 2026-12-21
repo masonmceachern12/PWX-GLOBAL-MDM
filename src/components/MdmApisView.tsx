@@ -11,6 +11,7 @@ import {
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Smartphone,
   Store,
   Terminal,
@@ -31,9 +32,11 @@ import {
   generateWindowsEnrollmentScript,
   getCachedAndroidMdmToken,
   issueAndroidDeviceCommand,
+  LENOVO_OEMCONFIG_PACKAGE,
   listAndroidDevices,
   listAndroidEnterprises,
   listAndroidPolicies,
+  MICROSOFT_LAUNCHER_PACKAGE,
   upsertAndroidPolicy,
   wipeAndroidDevice,
   type AndroidCommandType,
@@ -137,11 +140,41 @@ export function MdmApisView() {
   const [availableAppsInput, setAvailableAppsInput] = useState('');
   const [showRawPolicyJson, setShowRawPolicyJson] = useState(false);
   const [playModalOpen, setPlayModalOpen] = useState(false);
+  const [playModalMode, setPlayModalMode] = useState<'store' | 'mcm'>('store');
+  const [playModalPackage, setPlayModalPackage] = useState<string | undefined>(undefined);
+  const [playModalTitle, setPlayModalTitle] = useState<string | undefined>(undefined);
   const [playModalBucket, setPlayModalBucket] = useState<ManagedPlayTargetBucket>('force');
 
   const openPlayPicker = useCallback((bucket: ManagedPlayTargetBucket) => {
+    setPlayModalMode('store');
+    setPlayModalPackage(undefined);
+    setPlayModalTitle(undefined);
     setPlayModalBucket(bucket);
     setPlayModalOpen(true);
+  }, []);
+
+  const openManagedConfigEditor = useCallback((pkg: string, title?: string) => {
+    setPlayModalMode('mcm');
+    setPlayModalPackage(pkg);
+    setPlayModalTitle(title);
+    setPlayModalOpen(true);
+  }, []);
+
+  const handleConfigUpdated = useCallback((pkg: string, mcmId: string, configName?: string) => {
+    setPolicyForm((prev) => ({
+      ...prev,
+      appManagedConfigTemplates: {
+        ...prev.appManagedConfigTemplates,
+        [pkg]: mcmId,
+      },
+      ...(pkg === LENOVO_OEMCONFIG_PACKAGE
+        ? { lenovoOemConfigEnabled: true, lenovoOemConfigTemplateId: mcmId }
+        : {}),
+    }));
+    setFeedback({
+      type: 'ok',
+      text: `Linked Managed Configuration ${configName ? `"${configName}" ` : ''}(${mcmId}) to ${pkg}. Click Save Policy to push it.`,
+    });
   }, []);
 
   const handleSelectManagedPlayApp = useCallback(
@@ -1301,6 +1334,192 @@ export function MdmApisView() {
                   </div>
                 </div>
 
+                {/* Wallpaper Management (All Android Brands) */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Wallpaper Management (All Android Devices)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {MICROSOFT_LAUNCHER_PACKAGE} · works on Pixel, Samsung, Lenovo, Motorola &amp; more
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('force')}
+                        className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        Approve in Play
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openManagedConfigEditor(
+                            MICROSOFT_LAUNCHER_PACKAGE,
+                            'Microsoft Launcher (All-Brand Wallpaper)'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-green-900 bg-green-50 border border-green-200 rounded-md hover:bg-green-100 whitespace-nowrap"
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>More Launcher Options</span>
+                      </button>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={policyForm.universalWallpaperEnabled}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({
+                          ...p,
+                          universalWallpaperEnabled: e.target.checked,
+                        }))
+                      }
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>Push Custom Wallpaper to All Devices (via Microsoft Launcher)</span>
+                  </label>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Direct Public HTTPS Wallpaper Image URL (.png / .jpg)
+                    </label>
+                    <input
+                      type="url"
+                      placeholder="https://example.com/company-wallpaper.png"
+                      value={policyForm.universalWallpaperUrl}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({
+                          ...p,
+                          universalWallpaperUrl: e.target.value,
+                          universalWallpaperEnabled: e.target.value.trim()
+                            ? true
+                            : p.universalWallpaperEnabled,
+                        }))
+                      }
+                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                    {policyForm.universalWallpaperUrl.trim() &&
+                      !policyForm.universalWallpaperUrl.trim().toLowerCase().startsWith('https://') && (
+                        <p className="text-[11px] text-amber-800 mt-1">
+                          Wallpaper URL must start with <span className="font-mono">https://</span> for Android devices to download it securely.
+                        </p>
+                      )}
+                  </div>
+                  {(() => {
+                    const candidate = policyForm.universalWallpaperUrl.trim();
+                    let safePreviewUrl = '';
+                    if (candidate) {
+                      try {
+                        const parsed = new URL(candidate);
+                        if (parsed.protocol === 'https:') safePreviewUrl = parsed.toString();
+                      } catch {
+                        safePreviewUrl = '';
+                      }
+                    }
+                    if (!safePreviewUrl) return null;
+                    return (
+                      <div className="flex items-center gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                        <img
+                          src={safePreviewUrl}
+                          alt="Configured corporate wallpaper preview"
+                          className="w-20 h-14 object-cover rounded border border-slate-200 bg-white shrink-0"
+                        />
+                        <div className="min-w-0 text-[11px] text-slate-600 space-y-0.5">
+                          <p className="font-semibold text-slate-800">Wallpaper Preview</p>
+                          <p className="truncate font-mono">{safePreviewUrl}</p>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={policyForm.setWallpaperDisabled}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({ ...p, setWallpaperDisabled: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>Lock Wallpaper (Disable User Wallpaper Changes)</span>
+                  </label>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Google&apos;s Android Management API locks wallpaper changes natively (<span className="font-mono">setWallpaperDisabled</span>) and deploys this wallpaper across all Android brands via <span className="font-mono">com.microsoft.launcher</span> managed configuration. Approve Microsoft Launcher in Play once before saving.
+                  </p>
+                </div>
+
+                {/* Lenovo OEMConfig */}
+                <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Lenovo OEMConfig
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {LENOVO_OEMCONFIG_PACKAGE}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openPlayPicker('force')}
+                        className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        Approve in Play
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openManagedConfigEditor(
+                            LENOVO_OEMCONFIG_PACKAGE,
+                            'Lenovo OEMConfig'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-green-900 bg-green-50 border border-green-200 rounded-md hover:bg-green-100 whitespace-nowrap"
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>Configure Lenovo OEMConfig</span>
+                      </button>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={policyForm.lenovoOemConfigEnabled}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({ ...p, lenovoOemConfigEnabled: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>Force-Install Lenovo OEMConfig on Enrolled Devices</span>
+                  </label>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Lenovo Managed Configuration Template ID (optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Auto-filled after saving inside Configure Lenovo OEMConfig"
+                      value={policyForm.lenovoOemConfigTemplateId}
+                      onChange={(e) =>
+                        setPolicyForm((p) => ({
+                          ...p,
+                          lenovoOemConfigTemplateId: e.target.value,
+                          lenovoOemConfigEnabled: e.target.value.trim()
+                            ? true
+                            : p.lenovoOemConfigEnabled,
+                        }))
+                      }
+                      className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Opens Lenovo&apos;s official Managed Google Play schema for supported Lenovo tablets and phones (display, wallpaper, power, system updates, and hardware controls).
+                  </p>
+                </div>
+
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <button
                     type="submit"
@@ -1423,7 +1642,11 @@ export function MdmApisView() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {androidDevices.map((dev) => (
+                      {androidDevices.map((dev) => {
+                        const isLenovo = [dev.hardwareInfo?.brand, dev.hardwareInfo?.manufacturer]
+                          .filter(Boolean)
+                          .some((v) => String(v).toLowerCase().includes('lenovo'));
+                        return (
                         <tr key={dev.name} className="hover:bg-slate-50">
                           <td className="py-3 px-4">
                             <div className="font-semibold text-slate-900">
@@ -1431,6 +1654,7 @@ export function MdmApisView() {
                             </div>
                             <div className="font-mono text-slate-500">
                               {dev.hardwareInfo?.serialNumber || dev.name.split('/').pop()}
+                              {isLenovo ? ' · Lenovo OEMConfig Ready' : ''}
                             </div>
                           </td>
                           <td className="py-3 px-4 font-mono text-slate-700">
@@ -1481,7 +1705,8 @@ export function MdmApisView() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1828,9 +2053,13 @@ export function MdmApisView() {
           isOpen={playModalOpen}
           accessToken={androidToken}
           enterpriseName={selectedEnterprise}
+          mode={playModalMode}
+          packageName={playModalPackage}
+          title={playModalTitle}
           initialBucket={playModalBucket}
           onClose={() => setPlayModalOpen(false)}
           onSelectApp={handleSelectManagedPlayApp}
+          onConfigUpdated={handleConfigUpdated}
         />
       )}
     </div>

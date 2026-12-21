@@ -97,6 +97,7 @@ export interface AndroidPolicyConfig {
   usbFileTransferDisabled: boolean;
   debuggingFeaturesAllowed: boolean;
   screenCaptureDisabled: boolean;
+  setWallpaperDisabled: boolean;
   factoryResetDisabled: boolean;
   installAppsDisabled: boolean;
   uninstallAppsDisabled: boolean;
@@ -126,10 +127,16 @@ export interface AndroidPolicyConfig {
     | 'POSTPONE';
   stayOnPluggedIn: boolean;
   playStoreMode: 'PLAY_STORE_MODE_UNSPECIFIED' | 'WHITELIST' | 'BLACKLIST';
-  // Kiosk, Apps & Support Messaging
+  // Kiosk, Apps, Wallpaper, OEMConfig & Support Messaging
   kioskPackageName: string;
   kioskDisablePowerMenu: boolean;
   kioskDisableStatusBar: boolean;
+  universalWallpaperEnabled: boolean;
+  universalWallpaperUrl: string;
+  lenovoOemConfigEnabled: boolean;
+  lenovoOemConfigTemplateId: string;
+  appManagedConfigTemplates: Record<string, string>;
+  appManagedConfigurations: Record<string, Record<string, unknown>>;
   forceInstallPackages: string[];
   blockedPackages: string[];
   availablePackages: string[];
@@ -144,6 +151,7 @@ export interface AndroidPolicyRecord {
   usbFileTransferDisabled?: boolean;
   debuggingFeaturesAllowed?: boolean;
   screenCaptureDisabled?: boolean;
+  setWallpaperDisabled?: boolean;
   factoryResetDisabled?: boolean;
   installAppsDisabled?: boolean;
   uninstallAppsDisabled?: boolean;
@@ -183,6 +191,8 @@ export interface AndroidPolicyRecord {
   applications?: Array<{
     packageName?: string;
     installType?: string;
+    managedConfiguration?: Record<string, unknown>;
+    managedConfigurationTemplate?: { templateId?: string };
   }>;
   [key: string]: unknown;
 }
@@ -464,6 +474,12 @@ export async function listAndroidPolicies(
   return Array.isArray(data.policies) ? data.policies : [];
 }
 
+export const LENOVO_OEMCONFIG_PACKAGE = 'com.lenovo.oemconfig.rel';
+export const MICROSOFT_LAUNCHER_PACKAGE = 'com.microsoft.launcher';
+
+const MS_LAUNCHER_WALLPAPER_URL_KEY = 'com.microsoft.launcher.Wallpaper.URL';
+const MS_LAUNCHER_WALLPAPER_CHANGE_KEY = 'com.microsoft.launcher.Wallpaper.URL.UserChangeAllowed';
+
 export function defaultAndroidPolicyConfig(id = 'default'): AndroidPolicyConfig {
   return {
     id,
@@ -480,6 +496,7 @@ export function defaultAndroidPolicyConfig(id = 'default'): AndroidPolicyConfig 
     usbFileTransferDisabled: false,
     debuggingFeaturesAllowed: false,
     screenCaptureDisabled: false,
+    setWallpaperDisabled: false,
     factoryResetDisabled: true,
     installAppsDisabled: false,
     uninstallAppsDisabled: false,
@@ -503,6 +520,12 @@ export function defaultAndroidPolicyConfig(id = 'default'): AndroidPolicyConfig 
     kioskPackageName: '',
     kioskDisablePowerMenu: false,
     kioskDisableStatusBar: false,
+    universalWallpaperEnabled: false,
+    universalWallpaperUrl: '',
+    lenovoOemConfigEnabled: false,
+    lenovoOemConfigTemplateId: '',
+    appManagedConfigTemplates: {},
+    appManagedConfigurations: {},
     forceInstallPackages: [],
     blockedPackages: [],
     availablePackages: [],
@@ -515,8 +538,34 @@ export function androidPolicyRecordToConfig(record: AndroidPolicyRecord): Androi
   const id = record.name.split('/').pop() || 'default';
   const apps = Array.isArray(record.applications) ? record.applications : [];
   const kioskPkg = apps.find((a) => a.installType === 'KIOSK')?.packageName || '';
+  const lenovoEntry = apps.find((a) => a.packageName === LENOVO_OEMCONFIG_PACKAGE);
+  const msLauncherEntry = apps.find((a) => a.packageName === MICROSOFT_LAUNCHER_PACKAGE);
+  const appManagedConfigTemplates: Record<string, string> = {};
+  const appManagedConfigurations: Record<string, Record<string, unknown>> = {};
+  for (const app of apps) {
+    if (app.packageName && app.managedConfigurationTemplate?.templateId) {
+      appManagedConfigTemplates[app.packageName] = app.managedConfigurationTemplate.templateId;
+    }
+    if (
+      app.packageName &&
+      app.managedConfiguration &&
+      typeof app.managedConfiguration === 'object'
+    ) {
+      appManagedConfigurations[app.packageName] = app.managedConfiguration;
+    }
+  }
+  const msWallpaperUrl =
+    typeof msLauncherEntry?.managedConfiguration?.[MS_LAUNCHER_WALLPAPER_URL_KEY] === 'string'
+      ? (msLauncherEntry.managedConfiguration[MS_LAUNCHER_WALLPAPER_URL_KEY] as string)
+      : '';
   const forceInstallPackages = apps
-    .filter((a) => a.installType === 'FORCE_INSTALLED' && a.packageName)
+    .filter(
+      (a) =>
+        a.installType === 'FORCE_INSTALLED' &&
+        a.packageName &&
+        a.packageName !== LENOVO_OEMCONFIG_PACKAGE &&
+        a.packageName !== MICROSOFT_LAUNCHER_PACKAGE
+    )
     .map((a) => a.packageName as string);
   const blockedPackages = apps
     .filter((a) => a.installType === 'BLOCKED' && a.packageName)
@@ -548,6 +597,7 @@ export function androidPolicyRecordToConfig(record: AndroidPolicyRecord): Androi
     usbFileTransferDisabled: Boolean(record.usbFileTransferDisabled),
     debuggingFeaturesAllowed: Boolean(record.debuggingFeaturesAllowed),
     screenCaptureDisabled: Boolean(record.screenCaptureDisabled),
+    setWallpaperDisabled: Boolean(record.setWallpaperDisabled),
     factoryResetDisabled: Boolean(record.factoryResetDisabled),
     installAppsDisabled: Boolean(record.installAppsDisabled),
     uninstallAppsDisabled: Boolean(record.uninstallAppsDisabled),
@@ -574,6 +624,12 @@ export function androidPolicyRecordToConfig(record: AndroidPolicyRecord): Androi
     kioskPackageName: kioskPkg,
     kioskDisablePowerMenu: record.kioskCustomization?.powerButtonActions === 'POWER_BUTTON_BLOCKED',
     kioskDisableStatusBar: record.kioskCustomization?.statusBar === 'SYSTEM_INFO_ONLY',
+    universalWallpaperEnabled: Boolean(msLauncherEntry && msWallpaperUrl),
+    universalWallpaperUrl: msWallpaperUrl,
+    lenovoOemConfigEnabled: Boolean(lenovoEntry),
+    lenovoOemConfigTemplateId: lenovoEntry?.managedConfigurationTemplate?.templateId || '',
+    appManagedConfigTemplates,
+    appManagedConfigurations,
     forceInstallPackages,
     blockedPackages,
     availablePackages,
@@ -583,17 +639,73 @@ export function androidPolicyRecordToConfig(record: AndroidPolicyRecord): Androi
 }
 
 function buildAndroidPolicyPayload(config: AndroidPolicyConfig): Record<string, unknown> {
-  const apps: Array<{ packageName: string; installType: string }> = [];
+  const apps: Array<{
+    packageName: string;
+    installType: string;
+    defaultPermissionPolicy?: string;
+    managedConfiguration?: Record<string, unknown>;
+    managedConfigurationTemplate?: { templateId: string };
+  }> = [];
   const seen = new Set<string>();
-  const addApp = (pkg: string, installType: string) => {
+  const addApp = (
+    pkg: string,
+    installType: string,
+    templateId?: string,
+    managedConfig?: Record<string, unknown>,
+    defaultPermissionPolicy?: string
+  ) => {
     const clean = pkg.trim();
     if (!clean || seen.has(clean)) return;
-    apps.push({ packageName: clean, installType });
+    const resolvedConfig = managedConfig || config.appManagedConfigurations[clean];
+    const resolvedTemplateId = resolvedConfig
+      ? ''
+      : (templateId || config.appManagedConfigTemplates[clean] || '').trim();
+    apps.push({
+      packageName: clean,
+      installType,
+      ...(defaultPermissionPolicy ? { defaultPermissionPolicy } : {}),
+      ...(resolvedConfig ? { managedConfiguration: resolvedConfig } : {}),
+      ...(resolvedTemplateId
+        ? { managedConfigurationTemplate: { templateId: resolvedTemplateId } }
+        : {}),
+    });
     seen.add(clean);
   };
 
   if (config.kioskPackageName.trim()) {
     addApp(config.kioskPackageName, 'KIOSK');
+  }
+
+  const trimmedWallpaperUrl = config.universalWallpaperUrl.trim();
+  let isHttpsWallpaper = false;
+  if (trimmedWallpaperUrl) {
+    try {
+      isHttpsWallpaper = new URL(trimmedWallpaperUrl).protocol === 'https:';
+    } catch {
+      isHttpsWallpaper = false;
+    }
+  }
+  if (config.universalWallpaperEnabled && isHttpsWallpaper) {
+    const existingMsConfig = config.appManagedConfigurations[MICROSOFT_LAUNCHER_PACKAGE] || {};
+    addApp(
+      MICROSOFT_LAUNCHER_PACKAGE,
+      'FORCE_INSTALLED',
+      undefined,
+      {
+        ...existingMsConfig,
+        [MS_LAUNCHER_WALLPAPER_URL_KEY]: trimmedWallpaperUrl,
+        [MS_LAUNCHER_WALLPAPER_CHANGE_KEY]: !config.setWallpaperDisabled,
+      },
+      'GRANT'
+    );
+  }
+
+  if (config.lenovoOemConfigEnabled || config.lenovoOemConfigTemplateId.trim()) {
+    addApp(
+      LENOVO_OEMCONFIG_PACKAGE,
+      'FORCE_INSTALLED',
+      config.lenovoOemConfigTemplateId.trim() || undefined
+    );
   }
   for (const pkg of config.forceInstallPackages) addApp(pkg, 'FORCE_INSTALLED');
   for (const pkg of config.blockedPackages) addApp(pkg, 'BLOCKED');
@@ -615,6 +727,7 @@ function buildAndroidPolicyPayload(config: AndroidPolicyConfig): Record<string, 
     usbFileTransferDisabled: config.usbFileTransferDisabled,
     debuggingFeaturesAllowed: config.debuggingFeaturesAllowed,
     screenCaptureDisabled: config.screenCaptureDisabled,
+    setWallpaperDisabled: config.setWallpaperDisabled,
     factoryResetDisabled: config.factoryResetDisabled,
     installAppsDisabled: config.installAppsDisabled,
     uninstallAppsDisabled: config.uninstallAppsDisabled,
