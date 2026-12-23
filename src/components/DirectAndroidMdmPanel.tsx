@@ -9,19 +9,26 @@ import {
   QrCode,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  deleteHostedDpcApk,
   downloadDirectDpcAgentZip,
   enqueueDirectDpcCommand,
   fetchDirectDpcCommands,
   fetchDirectDpcPolicy,
+  fetchDpcApkUploadToken,
+  fetchHostedDpcApk,
   fetchMdmCheckinDevices,
   fetchMdmCheckinToken,
   saveDirectDpcPolicy,
+  syncHostedDpcApkFromGithub,
+  uploadHostedDpcApk,
   type DirectDpcCommand,
   type DirectDpcCommandType,
   type DirectDpcPolicy,
+  type HostedDpcApkInfo,
   type MdmCheckinRecord,
 } from '../services/mdmApiService';
 import { formatIsoDate } from '../services/chromeAdminService';
@@ -99,9 +106,18 @@ export function DirectAndroidMdmPanel() {
   const [devices, setDevices] = useState<MdmCheckinRecord[]>([]);
   const [commands, setCommands] = useState<DirectDpcCommand[]>([]);
 
+  // Hosted APK state
+  const [hostedApk, setHostedApk] = useState<HostedDpcApkInfo | null>(null);
+  const [uploadingApk, setUploadingApk] = useState(false);
+  const [uploadToken, setUploadToken] = useState('');
+  const [uploadServerUrl, setUploadServerUrl] = useState('');
+  const [githubRepo, setGithubRepo] = useState('masonmceachern12/PWX-GLOBAL-MDM');
+  const [syncingGithub, setSyncingGithub] = useState(false);
+
   // QR generator inputs
   const [apkDownloadUrl, setApkDownloadUrl] = useState('');
   const [signatureChecksum, setSignatureChecksum] = useState('');
+  const [checksumMode, setChecksumMode] = useState<'package' | 'signature'>('signature');
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPassword, setWifiPassword] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -112,19 +128,33 @@ export function DirectAndroidMdmPanel() {
     setLoading(true);
     try {
       const idToken = await user.getIdToken();
-      const [tokenRes, pol, devs, cmds] = await Promise.all([
+      const browserOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const [tokenRes, pol, devs, cmds, apkInfo, uploadInfo] = await Promise.all([
         fetchMdmCheckinToken(idToken),
         fetchDirectDpcPolicy(idToken),
         fetchMdmCheckinDevices(idToken),
         fetchDirectDpcCommands(idToken),
+        fetchHostedDpcApk(idToken, browserOrigin),
+        fetchDpcApkUploadToken(idToken, browserOrigin),
       ]);
       setCheckinToken(tokenRes.token);
+      setUploadToken(uploadInfo.token);
+      setUploadServerUrl(uploadInfo.serverUrl);
       if (tokenRes.checkinUrl) {
         try {
           setServerOrigin(new URL(tokenRes.checkinUrl).origin);
         } catch {
           // Keep default window origin
         }
+      }
+      setHostedApk(apkInfo);
+      if (apkInfo) {
+        setApkDownloadUrl((prev) => prev || apkInfo.downloadUrl);
+        setSignatureChecksum((prev) => {
+          if (prev) return prev;
+          setChecksumMode(apkInfo.signatureChecksum ? 'signature' : 'package');
+          return apkInfo.signatureChecksum || apkInfo.packageChecksum;
+        });
       }
       setPolicy({
         passwordQuality: pol.passwordQuality ?? 'NUMERIC_COMPLEX',
@@ -256,6 +286,100 @@ export function DirectAndroidMdmPanel() {
     }
   };
 
+  const handleUploadApk = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+    setUploadingApk(true);
+    setFeedback(null);
+    try {
+      const idToken = await user.getIdToken();
+      const info = await uploadHostedDpcApk(idToken, file, {
+        versionCode: policy.agentUpdateVersionCode > 0 ? policy.agentUpdateVersionCode : undefined,
+        signatureChecksum:
+          checksumMode === 'signature' && signatureChecksum.trim()
+            ? signatureChecksum.trim()
+            : undefined,
+        origin: serverOrigin || window.location.origin,
+      });
+      setHostedApk(info);
+      setApkDownloadUrl(info.downloadUrl);
+      if (info.signatureChecksum) {
+        setChecksumMode('signature');
+        setSignatureChecksum(info.signatureChecksum);
+      } else {
+        setChecksumMode('package');
+        setSignatureChecksum(info.packageChecksum);
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Hosted ${info.originalName} (${(info.sizeBytes / (1024 * 1024)).toFixed(2)} MB) directly on this site and auto-filled your QR URL + SHA-256 package checksum.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to upload APK.',
+      });
+    } finally {
+      setUploadingApk(false);
+    }
+  };
+
+  const handleDeleteApk = async () => {
+    if (!user || !hostedApk) return;
+    setFeedback(null);
+    try {
+      const idToken = await user.getIdToken();
+      await deleteHostedDpcApk(idToken);
+      setHostedApk(null);
+      setFeedback({ type: 'ok', text: 'Removed hosted APK from this site.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete hosted APK.',
+      });
+    }
+  };
+
+  const handleSyncGithubApk = async () => {
+    if (!user) return;
+    setSyncingGithub(true);
+    setFeedback(null);
+    try {
+      const idToken = await user.getIdToken();
+      const result = await syncHostedDpcApkFromGithub(idToken, githubRepo, {
+        origin: serverOrigin || window.location.origin,
+      });
+      setHostedApk(result.apk);
+      setApkDownloadUrl(result.apk.downloadUrl);
+      if (result.apk.signatureChecksum) {
+        setChecksumMode('signature');
+        setSignatureChecksum(result.apk.signatureChecksum);
+      } else {
+        setChecksumMode('package');
+        setSignatureChecksum(result.apk.packageChecksum);
+      }
+      if (result.apk.versionCode > 0) {
+        setPolicy((p) => ({
+          ...p,
+          agentUpdateUrl: result.apk.downloadUrl,
+          agentUpdateVersionCode: result.apk.versionCode,
+        }));
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Pulled ${result.releaseName} from ${result.repo} straight onto this site and auto-filled your QR URL, checksum, and OTA update settings.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to sync latest build from GitHub.',
+      });
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
   const handleGenerateQr = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
@@ -288,11 +412,15 @@ export function DirectAndroidMdmPanel() {
       return;
     }
 
+    const checksumKey =
+      checksumMode === 'package'
+        ? 'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM'
+        : 'android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM';
     const payload: Record<string, unknown> = {
       'android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME':
         'com.pwxglobal.mdmagent/.PwxDeviceAdminReceiver',
       'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION': cleanApkUrl,
-      'android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM': cleanChecksum,
+      [checksumKey]: cleanChecksum,
       'android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED': true,
       'android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE': {
         server_url: serverOrigin || window.location.origin,
@@ -833,6 +961,155 @@ export function DirectAndroidMdmPanel() {
             </p>
           </div>
 
+          {/* Direct APK Hosting on This Site */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-slate-900">Auto-Sync APK from GitHub (Zero URLs Needed)</p>
+                  <p className="text-[11px] text-slate-500">
+                    Pulls your latest built <span className="font-mono">.apk</span> straight onto this site, computes the checksum, and auto-fills the QR code &amp; OTA update policy.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={githubRepo}
+                  onChange={(e) => setGithubRepo(e.target.value)}
+                  placeholder="owner/repo"
+                  className="flex-1 px-3 py-1.5 font-mono bg-white border border-slate-300 rounded-md"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSyncGithubApk()}
+                  disabled={syncingGithub || !githubRepo.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-green-800 rounded-md hover:bg-green-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingGithub ? 'animate-spin' : ''}`} />
+                  <span>{syncingGithub ? 'Syncing...' : 'Sync Latest Build'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold text-slate-800">Or Upload a Local .APK Directly</p>
+                <p className="text-[11px] text-slate-500">
+                  Hosts your <span className="font-mono">.apk</span> on this site with an auto-computed Android SHA-256 checksum.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploadingApk ? 'Uploading...' : hostedApk ? 'Replace .APK' : 'Upload .APK'}</span>
+                <input
+                  type="file"
+                  accept=".apk,application/vnd.android.package-archive"
+                  onChange={(e) => void handleUploadApk(e)}
+                  disabled={uploadingApk}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {hostedApk && (
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-700">
+                  <span className="truncate">{hostedApk.downloadUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('hostedApkUrl', hostedApk.downloadUrl)}
+                    className="inline-flex items-center gap-1 px-2 py-1 font-sans font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 shrink-0"
+                  >
+                    {copiedKey === 'hostedApkUrl' ? (
+                      <>
+                        <Check className="w-3 h-3 text-green-800" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy URL</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span className="tabular-nums">
+                    {(hostedApk.sizeBytes / (1024 * 1024)).toFixed(2)} MB · Uploaded {formatIsoDate(hostedApk.uploadedAtIso)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPolicy((p) => ({ ...p, agentUpdateUrl: hostedApk.downloadUrl }));
+                        setFeedback({
+                          type: 'ok',
+                          text: 'Copied your hosted APK URL into Silent Agent OTA Self-Update. Set the Target Version Code and click Save Direct Policy.',
+                        });
+                      }}
+                      className="font-semibold text-green-800 hover:underline"
+                    >
+                      Use for OTA Updates
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteApk()}
+                      className="font-semibold text-red-700 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {uploadToken && (
+              <div className="pt-2.5 border-t border-slate-200 space-y-2">
+                <p className="text-[11px] font-semibold text-slate-800">
+                  Auto-Sync from GitHub Actions (set these 2 repo secrets once)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  GitHub will build the <span className="font-mono">.apk</span>, automatically upload it straight onto this site, and fill the QR link + checksum for you.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('ghServerUrl', uploadServerUrl)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                  >
+                    {copiedKey === 'ghServerUrl' ? (
+                      <>
+                        <Check className="w-3 h-3 text-green-800" />
+                        <span>Copied PWX_SERVER_URL</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy PWX_SERVER_URL</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('ghUploadToken', uploadToken)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                  >
+                    {copiedKey === 'ghUploadToken' ? (
+                      <>
+                        <Check className="w-3 h-3 text-green-800" />
+                        <span>Copied PWX_APK_UPLOAD_TOKEN</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy PWX_APK_UPLOAD_TOKEN</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="space-y-3 text-xs">
             <div>
               <label className="block font-medium text-slate-700 mb-1">
@@ -841,20 +1118,50 @@ export function DirectAndroidMdmPanel() {
               <input
                 type="url"
                 required
-                placeholder="https://github.com/you/repo/releases/download/v1/app-debug.apk"
+                placeholder="Upload an .apk above or paste any direct HTTPS .apk link"
                 value={apkDownloadUrl}
                 onChange={(e) => setApkDownloadUrl(e.target.value)}
                 className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                SHA-256 Signature Checksum (URL-safe Base64)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="font-medium text-slate-700">
+                  {checksumMode === 'package'
+                    ? 'Package File SHA-256 Checksum (auto-computed)'
+                    : 'Signing Cert SHA-256 Checksum (Base64 / Hex)'}
+                </label>
+                <div className="inline-flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChecksumMode('package');
+                      if (hostedApk) setSignatureChecksum(hostedApk.packageChecksum);
+                    }}
+                    className={`font-semibold ${checksumMode === 'package' ? 'text-green-800 underline' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Package SHA-256
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChecksumMode('signature');
+                      if (hostedApk?.signatureChecksum) setSignatureChecksum(hostedApk.signatureChecksum);
+                    }}
+                    className={`font-semibold ${checksumMode === 'signature' ? 'text-green-800 underline' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Signature SHA-256
+                  </button>
+                </div>
+              </div>
               <input
                 type="text"
                 required
-                placeholder="Printed by GitHub Actions workflow log"
+                placeholder={
+                  checksumMode === 'package'
+                    ? 'Auto-filled when you upload an .apk above'
+                    : 'Printed by GitHub Actions workflow summary'
+                }
                 value={signatureChecksum}
                 onChange={(e) => setSignatureChecksum(e.target.value)}
                 className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"

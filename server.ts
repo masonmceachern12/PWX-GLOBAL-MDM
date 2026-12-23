@@ -33,11 +33,17 @@ import {
 } from './server/mdmApi.ts';
 import {
   buildDirectDpcAgentZip,
+  deleteHostedDpcApk,
   enqueueDirectDpcCommand,
   getDirectDpcPolicy,
+  getHostedDpcApkMeta,
   listDirectDpcCommands,
+  mintDpcApkUploadToken,
   popDirectDpcCommands,
+  resolveHostedDpcApkFile,
   saveDirectDpcPolicy,
+  saveHostedDpcApk,
+  verifyDpcApkUploadToken,
   type DirectDpcCommandType,
 } from './server/directDpc.ts';
 
@@ -1086,6 +1092,285 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : 'Unable to generate Android DPC project.';
       res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
     }
+  });
+
+  app.get('/api/mdm/dpc/apk/meta', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const meta = getHostedDpcApkMeta(uid);
+      if (!meta) {
+        res.json({ apk: null });
+        return;
+      }
+      const origin = resolveRequestOrigin(
+        req,
+        typeof req.query.origin === 'string' ? req.query.origin : undefined
+      );
+      res.json({
+        apk: {
+          ...meta,
+          downloadUrl: `${origin}/api/mdm/dpc/apk/${meta.publicId}`,
+        },
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load hosted APK metadata.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/dpc/apk/upload-token', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const origin = resolveRequestOrigin(
+        req,
+        typeof req.query.origin === 'string' ? req.query.origin : undefined
+      );
+      res.json({
+        token: mintDpcApkUploadToken(uid),
+        serverUrl: origin,
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to create APK upload token.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/mdm/dpc/apk',
+    express.raw({
+      type: ['application/vnd.android.package-archive', 'application/octet-stream'],
+      limit: '80mb',
+    }),
+    async (req: Request, res: Response) => {
+      const bearer = extractBearer(req);
+      if (!bearer) {
+        res.status(401).json({ error: 'Missing authentication token.' });
+        return;
+      }
+      try {
+        // Accept either the scoped GitHub Actions HMAC upload token OR a Firebase ID token
+        const uploadOwnerId = verifyDpcApkUploadToken(bearer);
+        const uid = uploadOwnerId || (await verifyFirebaseIdToken(bearer, FIREBASE_PROJECT_ID)).uid;
+        if (!Buffer.isBuffer(req.body)) {
+          res.status(400).json({ error: 'Upload the raw .apk binary file.' });
+          return;
+        }
+        const rawVer = req.headers['x-agent-version-code'];
+        const rawSig = req.headers['x-signature-checksum'];
+        const rawName = req.headers['x-file-name'];
+        const rawOrigin = req.headers['x-server-origin'];
+        const signedRelease = String(req.headers['x-signed-release'] || '').toLowerCase() === 'true';
+        const meta = saveHostedDpcApk(uid, req.body, {
+          originalName: typeof rawName === 'string' ? decodeURIComponent(rawName) : undefined,
+          versionCode: typeof rawVer === 'string' ? Number(rawVer) : undefined,
+          signatureChecksum: typeof rawSig === 'string' ? rawSig : undefined,
+        });
+        const origin = resolveRequestOrigin(
+          req,
+          typeof rawOrigin === 'string' ? rawOrigin : undefined
+        );
+        const downloadUrl = `${origin}/api/mdm/dpc/apk/${meta.publicId}`;
+        // Automatically point enrolled devices at newly built signed releases for silent OTA updates
+        if (signedRelease && meta.versionCode > 0 && origin.startsWith('https://')) {
+          const current = getDirectDpcPolicy(uid);
+          saveDirectDpcPolicy(uid, {
+            ...current,
+            agentUpdateUrl: downloadUrl,
+            agentUpdateVersionCode: meta.versionCode,
+          });
+        }
+        res.json({
+          ok: true,
+          apk: {
+            ...meta,
+            downloadUrl,
+          },
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to host APK file.';
+        res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+      }
+    }
+  );
+
+  app.delete('/api/mdm/dpc/apk', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const deleted = deleteHostedDpcApk(uid);
+      res.json({ ok: true, deleted });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to delete hosted APK.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/github-sync', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as {
+        repo?: unknown;
+        githubToken?: unknown;
+        origin?: unknown;
+      };
+      const rawRepo = typeof body.repo === 'string' ? body.repo.trim() : '';
+      const cleanRepo = rawRepo
+        .replace(/^https?:\/\/github\.com\//i, '')
+        .replace(/\.git$/i, '')
+        .replace(/\/+$/, '');
+      if (!/^[A-Za-z0-9_.-]{1,64}\/[A-Za-z0-9_.-]{1,100}$/.test(cleanRepo)) {
+        res.status(400).json({ error: 'Enter a valid GitHub repo in owner/repo format.' });
+        return;
+      }
+
+      const ghToken = typeof body.githubToken === 'string' ? body.githubToken.trim() : '';
+      const ghHeaders: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'PWX-Global-MDM',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+      if (ghToken) {
+        ghHeaders.Authorization = `Bearer ${ghToken}`;
+      }
+
+      const relRes = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+        headers: ghHeaders,
+      });
+      if (!relRes.ok) {
+        const hint =
+          relRes.status === 404
+            ? 'No GitHub Release found yet. Push this repo to GitHub and wait for the Android APK workflow to finish (or provide a GitHub token if the repo is private).'
+            : `GitHub API returned HTTP ${relRes.status}.`;
+        res.status(404).json({ error: hint });
+        return;
+      }
+      const relJson = (await relRes.json()) as {
+        name?: string;
+        body?: string;
+        tag_name?: string;
+        assets?: Array<{
+          name?: string;
+          url?: string;
+          browser_download_url?: string;
+          size?: number;
+        }>;
+      };
+
+      const assets = Array.isArray(relJson.assets) ? relJson.assets : [];
+      const apkAsset = assets.find(
+        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+      );
+      if (!apkAsset || !apkAsset.url) {
+        res.status(404).json({
+          error: 'Latest GitHub Release does not contain an .apk asset yet.',
+        });
+        return;
+      }
+      if ((apkAsset.size || 0) > 80 * 1024 * 1024) {
+        res.status(400).json({ error: 'APK asset exceeds the 80 MB hosting limit.' });
+        return;
+      }
+
+      const assetUrl = new URL(apkAsset.url);
+      if (assetUrl.protocol !== 'https:' || assetUrl.hostname !== 'api.github.com') {
+        res.status(400).json({ error: 'Unexpected GitHub asset host.' });
+        return;
+      }
+
+      const binHeaders: Record<string, string> = {
+        Accept: 'application/octet-stream',
+        'User-Agent': 'PWX-Global-MDM',
+      };
+      if (ghToken) {
+        binHeaders.Authorization = `Bearer ${ghToken}`;
+      }
+      const binRes = await fetch(assetUrl.toString(), {
+        headers: binHeaders,
+        redirect: 'follow',
+      });
+      if (!binRes.ok) {
+        res.status(502).json({ error: `Failed to download APK from GitHub (HTTP ${binRes.status}).` });
+        return;
+      }
+      const apkBuffer = Buffer.from(await binRes.arrayBuffer());
+
+      const relBody = String(relJson.body || '');
+      const verMatch =
+        relBody.match(/VERSION_CODE:\s*(\d+)/i) ||
+        String(relJson.name || '').match(/\(v(\d+)\)/i) ||
+        String(relJson.tag_name || '').match(/v(\d+)/i);
+      const sigMatch = relBody.match(/SIG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
+
+      const meta = saveHostedDpcApk(uid, apkBuffer, {
+        originalName: apkAsset.name || 'pwx-global-mdm-agent.apk',
+        versionCode: verMatch ? Number(verMatch[1]) : 0,
+        signatureChecksum: sigMatch ? sigMatch[1] : undefined,
+      });
+      const origin = resolveRequestOrigin(
+        req,
+        typeof body.origin === 'string' ? body.origin : undefined
+      );
+      const downloadUrl = `${origin}/api/mdm/dpc/apk/${meta.publicId}`;
+
+      if (meta.versionCode > 0 && origin.startsWith('https://')) {
+        const current = getDirectDpcPolicy(uid);
+        saveDirectDpcPolicy(uid, {
+          ...current,
+          agentUpdateUrl: downloadUrl,
+          agentUpdateVersionCode: meta.versionCode,
+        });
+      }
+
+      res.json({
+        ok: true,
+        repo: cleanRepo,
+        releaseName: relJson.name || relJson.tag_name || 'latest',
+        apk: {
+          ...meta,
+          downloadUrl,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync APK from GitHub.';
+      res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/mdm/dpc/apk/:publicId', (req: Request, res: Response) => {
+    const publicId = String(req.params.publicId || '').trim();
+    const found = resolveHostedDpcApkFile(publicId);
+    if (!found) {
+      res.status(404).send('Hosted APK not found.');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-mdm-agent.apk"');
+    res.setHeader('Content-Length', String(found.meta.sizeBytes));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.sendFile(found.filePath);
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -87,6 +87,17 @@ export interface DirectDpcCommand {
   deliveredAtIso?: string;
 }
 
+export interface HostedDpcApkMeta {
+  ownerId: string;
+  publicId: string;
+  sizeBytes: number;
+  packageChecksum: string;
+  signatureChecksum: string;
+  versionCode: number;
+  originalName: string;
+  uploadedAtIso: string;
+}
+
 export const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
   'LOCK',
   'REBOOT',
@@ -100,11 +111,18 @@ export const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const POLICIES_PATH = path.join(DATA_DIR, 'direct-dpc-policies.json');
 const COMMANDS_PATH = path.join(DATA_DIR, 'direct-dpc-commands.json');
+const HOSTED_APK_DIR = path.join(DATA_DIR, 'hosted-dpc');
+const HOSTED_APK_META_PATH = path.join(DATA_DIR, 'hosted-dpc-meta.json');
+const DPC_UPLOAD_SECRET_PATH = path.join(DATA_DIR, 'dpc-upload-secret.key');
 
 let loadedPolicies = false;
 let loadedCommands = false;
+let loadedApks = false;
+let cachedUploadSecret: Buffer | null = null;
 const policyStore = new Map<string, DirectDpcPolicy>();
 const commandStore: DirectDpcCommand[] = [];
+const apkMetaByOwner = new Map<string, HostedDpcApkMeta>();
+const apkOwnerByPublicId = new Map<string, string>();
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -416,6 +434,206 @@ export function popDirectDpcCommands(ownerId: string, deviceId: string): DirectD
     persistCommands();
   }
   return delivered;
+}
+
+function getUploadSecret(): Buffer {
+  if (cachedUploadSecret) return cachedUploadSecret;
+  const fromEnv = process.env.DPC_UPLOAD_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 16) {
+    cachedUploadSecret = crypto.createHash('sha256').update(fromEnv).digest();
+    return cachedUploadSecret;
+  }
+  try {
+    ensureDataDir();
+    if (fs.existsSync(DPC_UPLOAD_SECRET_PATH)) {
+      const hex = fs.readFileSync(DPC_UPLOAD_SECRET_PATH, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        cachedUploadSecret = Buffer.from(hex, 'hex');
+        return cachedUploadSecret;
+      }
+    }
+    const generated = crypto.randomBytes(32);
+    fs.writeFileSync(DPC_UPLOAD_SECRET_PATH, generated.toString('hex'), { mode: 0o600 });
+    cachedUploadSecret = generated;
+    return generated;
+  } catch {
+    cachedUploadSecret = crypto.randomBytes(32);
+    return cachedUploadSecret;
+  }
+}
+
+export function mintDpcApkUploadToken(ownerId: string): string {
+  const payload = Buffer.from(`dpc-apk-upload:${ownerId}`, 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getUploadSecret()).update(payload).digest('base64url');
+  return `pwxup_${payload}.${sig}`;
+}
+
+export function verifyDpcApkUploadToken(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed.startsWith('pwxup_')) return null;
+  const body = trimmed.slice('pwxup_'.length);
+  const dot = body.indexOf('.');
+  if (dot <= 0) return null;
+  const payload = body.slice(0, dot);
+  const sig = body.slice(dot + 1);
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', getUploadSecret()).update(payload).digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = Buffer.from(payload, 'base64url').toString('utf8');
+    if (!decoded.startsWith('dpc-apk-upload:')) return null;
+    const ownerId = decoded.slice('dpc-apk-upload:'.length).trim();
+    return ownerId.length >= 3 ? ownerId : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadApksOnce(): void {
+  if (loadedApks) return;
+  loadedApks = true;
+  try {
+    if (fs.existsSync(HOSTED_APK_META_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(HOSTED_APK_META_PATH, 'utf8')) as Record<
+        string,
+        HostedDpcApkMeta
+      >;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v.ownerId === 'string' && /^[a-f0-9]{24}$/.test(v.publicId)) {
+          apkMetaByOwner.set(k, v);
+          apkOwnerByPublicId.set(v.publicId, k);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file
+  }
+}
+
+function persistApkMeta(): void {
+  try {
+    ensureDataDir();
+    const obj: Record<string, HostedDpcApkMeta> = {};
+    for (const [k, v] of apkMetaByOwner.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(HOSTED_APK_META_PATH, JSON.stringify(obj, null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
+function apkDiskPath(publicId: string): string {
+  if (!/^[a-f0-9]{24}$/.test(publicId)) {
+    throw new Error('Invalid APK identifier.');
+  }
+  return path.join(HOSTED_APK_DIR, `${publicId}.apk`);
+}
+
+export function getHostedDpcApkMeta(ownerId: string): HostedDpcApkMeta | null {
+  loadApksOnce();
+  const meta = apkMetaByOwner.get(ownerId);
+  if (!meta) return null;
+  if (!fs.existsSync(apkDiskPath(meta.publicId))) {
+    apkMetaByOwner.delete(ownerId);
+    apkOwnerByPublicId.delete(meta.publicId);
+    persistApkMeta();
+    return null;
+  }
+  return { ...meta };
+}
+
+export function saveHostedDpcApk(
+  ownerId: string,
+  apkBuffer: Buffer,
+  options?: { originalName?: string; versionCode?: number; signatureChecksum?: string }
+): HostedDpcApkMeta {
+  loadApksOnce();
+  if (!Buffer.isBuffer(apkBuffer) || apkBuffer.length < 1024) {
+    throw new Error('Uploaded file is empty or too small to be a valid Android .apk.');
+  }
+  if (apkBuffer.length > 80 * 1024 * 1024) {
+    throw new Error('APK file exceeds the 80 MB hosting limit.');
+  }
+  // Every Android .apk is a ZIP archive starting with PK\x03\x04
+  if (
+    apkBuffer[0] !== 0x50 ||
+    apkBuffer[1] !== 0x4b ||
+    apkBuffer[2] !== 0x03 ||
+    apkBuffer[3] !== 0x04
+  ) {
+    throw new Error('File must be a valid Android .apk package (ZIP archive).');
+  }
+
+  ensureDataDir();
+  if (!fs.existsSync(HOSTED_APK_DIR)) {
+    fs.mkdirSync(HOSTED_APK_DIR, { recursive: true });
+  }
+
+  const prev = apkMetaByOwner.get(ownerId);
+  // Reuse publicId so existing QR codes / OTA links stay stable on re-upload
+  const publicId =
+    prev && /^[a-f0-9]{24}$/.test(prev.publicId)
+      ? prev.publicId
+      : crypto.randomBytes(12).toString('hex');
+
+  const packageChecksum = crypto.createHash('sha256').update(apkBuffer).digest('base64url');
+  const rawSig = typeof options?.signatureChecksum === 'string' ? options.signatureChecksum.trim() : '';
+  const cleanSig = rawSig.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const signatureChecksum = /^[A-Za-z0-9_-]{32,128}$/.test(cleanSig) ? cleanSig : '';
+  const ver = Number(options?.versionCode);
+  const versionCode = Number.isFinite(ver) && ver > 0 ? Math.min(2000000000, Math.round(ver)) : 0;
+  const originalName = sanitizeText(options?.originalName || 'pwx-global-mdm-agent.apk', 120) || 'pwx-global-mdm-agent.apk';
+
+  const filePath = apkDiskPath(publicId);
+  fs.writeFileSync(filePath, apkBuffer);
+
+  const meta: HostedDpcApkMeta = {
+    ownerId,
+    publicId,
+    sizeBytes: apkBuffer.length,
+    packageChecksum,
+    signatureChecksum,
+    versionCode,
+    originalName,
+    uploadedAtIso: new Date().toISOString(),
+  };
+  apkMetaByOwner.set(ownerId, meta);
+  apkOwnerByPublicId.set(publicId, ownerId);
+  persistApkMeta();
+  return { ...meta };
+}
+
+export function resolveHostedDpcApkFile(publicId: string): { filePath: string; meta: HostedDpcApkMeta } | null {
+  loadApksOnce();
+  if (!/^[a-f0-9]{24}$/.test(publicId)) return null;
+  const ownerId = apkOwnerByPublicId.get(publicId);
+  if (!ownerId) return null;
+  const meta = apkMetaByOwner.get(ownerId);
+  if (!meta) return null;
+  const filePath = apkDiskPath(publicId);
+  if (!fs.existsSync(filePath)) return null;
+  return { filePath, meta: { ...meta } };
+}
+
+export function deleteHostedDpcApk(ownerId: string): boolean {
+  loadApksOnce();
+  const meta = apkMetaByOwner.get(ownerId);
+  if (!meta) return false;
+  try {
+    const filePath = apkDiskPath(meta.publicId);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore unlink failure
+  }
+  apkMetaByOwner.delete(ownerId);
+  apkOwnerByPublicId.delete(meta.publicId);
+  persistApkMeta();
+  return true;
 }
 
 function escapeKotlinString(value: string): string {

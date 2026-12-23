@@ -1213,3 +1213,131 @@ export async function downloadDirectDpcAgentZip(
   return res.blob();
 }
 
+export interface HostedDpcApkInfo {
+  ownerId: string;
+  publicId: string;
+  sizeBytes: number;
+  packageChecksum: string;
+  signatureChecksum: string;
+  versionCode: number;
+  originalName: string;
+  uploadedAtIso: string;
+  downloadUrl: string;
+}
+
+export async function fetchHostedDpcApk(
+  firebaseIdToken: string,
+  origin?: string
+): Promise<HostedDpcApkInfo | null> {
+  const qs = origin ? `?origin=${encodeURIComponent(origin)}` : '';
+  const res = await fetch(`/api/mdm/dpc/apk/meta${qs}`, {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    apk?: HostedDpcApkInfo | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Unable to load hosted APK (HTTP ${res.status}).`);
+  }
+  return body.apk ?? null;
+}
+
+export async function uploadHostedDpcApk(
+  firebaseIdToken: string,
+  file: File,
+  options?: { versionCode?: number; signatureChecksum?: string; origin?: string }
+): Promise<HostedDpcApkInfo> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${firebaseIdToken}`,
+    'Content-Type': 'application/vnd.android.package-archive',
+    'X-File-Name': encodeURIComponent(file.name || 'pwx-global-mdm-agent.apk'),
+  };
+  if (options?.versionCode && options.versionCode > 0) {
+    headers['X-Agent-Version-Code'] = String(Math.round(options.versionCode));
+  }
+  if (options?.signatureChecksum?.trim()) {
+    headers['X-Signature-Checksum'] = options.signatureChecksum.trim();
+  }
+  if (options?.origin) {
+    headers['X-Server-Origin'] = options.origin;
+  }
+  const res = await fetch('/api/mdm/dpc/apk', {
+    method: 'POST',
+    headers,
+    body: file,
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    apk?: HostedDpcApkInfo;
+    error?: string;
+  };
+  if (!res.ok || !body.apk) {
+    throw new Error(body.error || `Unable to upload APK (HTTP ${res.status}).`);
+  }
+  return body.apk;
+}
+
+export async function deleteHostedDpcApk(firebaseIdToken: string): Promise<void> {
+  const res = await fetch('/api/mdm/dpc/apk', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Unable to delete hosted APK (HTTP ${res.status}).`);
+  }
+}
+
+export async function fetchDpcApkUploadToken(
+  firebaseIdToken: string,
+  origin?: string
+): Promise<{ token: string; serverUrl: string }> {
+  const qs = origin ? `?origin=${encodeURIComponent(origin)}` : '';
+  const res = await fetch(`/api/mdm/dpc/apk/upload-token${qs}`, {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    serverUrl?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.token || !body.serverUrl) {
+    throw new Error(body.error || `Unable to fetch APK upload token (HTTP ${res.status}).`);
+  }
+  return { token: body.token, serverUrl: body.serverUrl };
+}
+
+export async function syncHostedDpcApkFromGithub(
+  firebaseIdToken: string,
+  repo: string,
+  options?: { githubToken?: string; origin?: string }
+): Promise<{ apk: HostedDpcApkInfo; repo: string; releaseName: string }> {
+  const res = await fetch('/api/mdm/dpc/github-sync', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({
+      repo,
+      githubToken: options?.githubToken || undefined,
+      origin: options?.origin || undefined,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    apk?: HostedDpcApkInfo;
+    repo?: string;
+    releaseName?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.apk) {
+    throw new Error(body.error || `Unable to sync APK from GitHub (HTTP ${res.status}).`);
+  }
+  return {
+    apk: body.apk,
+    repo: body.repo || repo,
+    releaseName: body.releaseName || 'latest',
+  };
+}
+
+

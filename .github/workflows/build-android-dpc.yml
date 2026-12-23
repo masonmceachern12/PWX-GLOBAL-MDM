@@ -69,14 +69,19 @@ jobs:
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
             gradle assembleRelease --no-daemon --stacktrace
             echo "APK_PATH=android-dpc/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "APK_FILE=app-release.apk" >> "$GITHUB_ENV"
           else
             gradle assembleDebug --no-daemon --stacktrace
             echo "APK_PATH=android-dpc/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "APK_FILE=app-debug.apk" >> "$GITHUB_ENV"
           fi
 
-      - name: Print VersionCode & Provisioning SHA-256 Checksum
+      - name: Print Direct APK Link, VersionCode & SHA-256 Checksum
         working-directory: .
         run: |
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/latest/${APK_FILE}"
+          echo "=== DIRECT_APK_URL ==="
+          echo "$APK_URL"
           echo "=== VERSION_CODE ==="
           echo "${{ github.run_number }}"
           echo "=== PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM ==="
@@ -88,10 +93,35 @@ jobs:
           fi
           CHECKSUM="$(echo "$HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '=')"
           echo "$CHECKSUM"
-          echo "=== QR CHECKSUM ===" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Version Code:** \`${{ github.run_number }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "SIG_CHECKSUM=$CHECKSUM" >> "$GITHUB_ENV"
+          echo "### Copy into PWX Global MDM → Direct Android MDM (No Quota)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct APK URL (repo must be public for phones to download):** \`$APK_URL\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **SHA-256 Signature Checksum:** \`$CHECKSUM\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **APK File:** \`$APK_PATH\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Version Code (for OTA updates):** \`${{ github.run_number }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Auto-Upload APK to PWX Global MDM Site (No Manual Upload)
+        working-directory: .
+        env:
+          PWX_SERVER_URL: ${{ secrets.PWX_SERVER_URL }}
+          PWX_APK_UPLOAD_TOKEN: ${{ secrets.PWX_APK_UPLOAD_TOKEN }}
+        run: |
+          if [ -z "$PWX_SERVER_URL" ] || [ -z "$PWX_APK_UPLOAD_TOKEN" ]; then
+            echo "PWX_SERVER_URL / PWX_APK_UPLOAD_TOKEN secrets not set yet — skipping auto-upload to site."
+            exit 0
+          fi
+          CLEAN_URL="${PWX_SERVER_URL%/}"
+          echo "Uploading $APK_PATH directly to $CLEAN_URL/api/mdm/dpc/apk ..."
+          curl --fail-with-body -sS -X POST "$CLEAN_URL/api/mdm/dpc/apk" \
+            -H "Authorization: Bearer $PWX_APK_UPLOAD_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            -H "X-File-Name: $APK_FILE" \
+            -H "X-Agent-Version-Code: ${{ github.run_number }}" \
+            -H "X-Signature-Checksum: $SIG_CHECKSUM" \
+            -H "X-Signed-Release: ${{ steps.keystore.outputs.signed }}" \
+            -H "X-Server-Origin: $CLEAN_URL" \
+            --data-binary "@$APK_PATH"
+          echo ""
+          echo "Uploaded! Open PWX Global MDM -> Direct Android MDM (No Quota) and click Refresh."
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -105,6 +135,9 @@ jobs:
         with:
           tag_name: latest
           name: PWX Global MDM Agent (v${{ github.run_number }})
-          body: "Automated Android Device Owner APK build v${{ github.run_number }}. Copy the asset URL and the SHA-256 checksum from the workflow summary into PWX Global MDM -> Direct Android MDM (No Quota)."
+          body: |
+            VERSION_CODE: ${{ github.run_number }}
+            SIG_CHECKSUM: ${{ env.SIG_CHECKSUM }}
+            Direct APK URL: https://github.com/${{ github.repository }}/releases/download/latest/${{ env.APK_FILE }}
           files: ${{ env.APK_PATH }}
           make_latest: true
