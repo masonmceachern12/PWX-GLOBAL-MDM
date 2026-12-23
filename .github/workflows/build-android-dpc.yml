@@ -1,0 +1,110 @@
+name: Build PWX Global Android MDM Agent APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-dpc/**'
+      - '.github/workflows/build-android-dpc.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: android-dpc
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          build-root-directory: android-dpc
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Restore Persistent Signing Keystore (optional secrets for OTA self-updates)
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pwx-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Using persistent release keystore (silent OTA self-updates enabled)."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No KEYSTORE_BASE64 secrets set — building debug APK. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets once to enable silent OTA upgrades without re-enrolling."
+          fi
+
+      - name: Build Android Device Owner APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_PATH: ${{ runner.temp }}/pwx-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            gradle assembleRelease --no-daemon --stacktrace
+            echo "APK_PATH=android-dpc/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+            echo "APK_PATH=android-dpc/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          fi
+
+      - name: Print VersionCode & Provisioning SHA-256 Checksum
+        working-directory: .
+        run: |
+          echo "=== VERSION_CODE ==="
+          echo "${{ github.run_number }}"
+          echo "=== PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM ==="
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            HEX="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/SHA-256 digest/ {print $2; exit}' | tr -d ':')"
+          else
+            HEX="$(keytool -printcert -jarfile "$APK_PATH" | awk '/SHA256:/ {gsub(":", "", $2); print $2; exit}')"
+          fi
+          CHECKSUM="$(echo "$HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+          echo "$CHECKSUM"
+          echo "=== QR CHECKSUM ===" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Version Code:** \`${{ github.run_number }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-256 Signature Checksum:** \`$CHECKSUM\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **APK File:** \`$APK_PATH\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwx-global-mdm-agent-apk
+          path: ${{ env.APK_PATH }}
+
+      - name: Publish Latest Release APK (Direct HTTPS URL)
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: latest
+          name: PWX Global MDM Agent (v${{ github.run_number }})
+          body: "Automated Android Device Owner APK build v${{ github.run_number }}. Copy the asset URL and the SHA-256 checksum from the workflow summary into PWX Global MDM -> Direct Android MDM (No Quota)."
+          files: ${{ env.APK_PATH }}
+          make_latest: true

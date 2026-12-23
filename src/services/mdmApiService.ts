@@ -1033,3 +1033,183 @@ export async function generateWindowsEnrollmentScript(
   }
   return res.text();
 }
+
+// ============================================================================
+// Direct Android Device Owner MDM (Zero Google Cloud Quota)
+// ============================================================================
+
+export type DirectDpcCommandType =
+  | 'LOCK'
+  | 'REBOOT'
+  | 'WIPE'
+  | 'REFRESH_POLICY'
+  | 'SET_WALLPAPER'
+  | 'INSTALL_APKS'
+  | 'UPDATE_AGENT';
+
+export interface DirectDpcPolicy {
+  ownerId: string;
+  updatedAtIso: string;
+  // Passcode & Security
+  passwordQuality:
+    | 'PASSWORD_QUALITY_UNSPECIFIED'
+    | 'NUMERIC'
+    | 'NUMERIC_COMPLEX'
+    | 'ALPHABETIC'
+    | 'ALPHANUMERIC'
+    | 'COMPLEX';
+  minPasswordLength: number;
+  maximumFailedPasswordsForWipe: number;
+  maximumTimeToLockSeconds: number;
+  blockUnknownSources: boolean;
+  alwaysOnVpnPackage: string;
+  alwaysOnVpnLockdown: boolean;
+  // Hardware & System Restrictions
+  cameraDisabled: boolean;
+  usbFileTransferDisabled: boolean;
+  debuggingFeaturesAllowed: boolean;
+  screenCaptureDisabled: boolean;
+  setWallpaperDisabled: boolean;
+  factoryResetDisabled: boolean;
+  installAppsDisabled: boolean;
+  uninstallAppsDisabled: boolean;
+  bluetoothDisabled: boolean;
+  wifiConfigDisabled: boolean;
+  tetheringConfigDisabled: boolean;
+  mountPhysicalMediaDisabled: boolean;
+  safeBootDisabled: boolean;
+  outgoingBeamDisabled: boolean;
+  smsDisabled: boolean;
+  outgoingCallsDisabled: boolean;
+  adjustVolumeDisabled: boolean;
+  addUserDisabled: boolean;
+  removeUserDisabled: boolean;
+  modifyAccountsDisabled: boolean;
+  statusBarDisabled: boolean;
+  locationMode:
+    | 'LOCATION_MODE_UNSPECIFIED'
+    | 'LOCATION_ENFORCED'
+    | 'LOCATION_DISABLED'
+    | 'LOCATION_USER_CHOICE';
+  // Updates & Power
+  systemUpdateType:
+    | 'SYSTEM_UPDATE_TYPE_UNSPECIFIED'
+    | 'AUTOMATIC'
+    | 'WINDOWED'
+    | 'POSTPONE';
+  stayOnPluggedIn: boolean;
+  // Wallpaper, Kiosk, Apps & Messages
+  wallpaperUrl: string;
+  kioskPackageName: string;
+  kioskDisablePowerMenu: boolean;
+  kioskDisableStatusBar: boolean;
+  blockedPackages: string[];
+  silentInstallApkUrls: string[];
+  lockScreenMessage: string;
+  shortSupportMessage: string;
+  agentUpdateUrl: string;
+  agentUpdateVersionCode: number;
+}
+
+export interface DirectDpcCommand {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  type: DirectDpcCommandType;
+  status: 'queued' | 'delivered';
+  createdAtIso: string;
+  deliveredAtIso?: string;
+}
+
+export async function fetchDirectDpcPolicy(firebaseIdToken: string): Promise<DirectDpcPolicy> {
+  const res = await fetch('/api/mdm/dpc/policy', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    policy?: DirectDpcPolicy;
+    error?: string;
+  };
+  if (!res.ok || !body.policy) {
+    throw new Error(body.error || `Unable to load Direct DPC policy (HTTP ${res.status}).`);
+  }
+  return body.policy;
+}
+
+export async function saveDirectDpcPolicy(
+  firebaseIdToken: string,
+  policy: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'>
+): Promise<DirectDpcPolicy> {
+  const res = await fetch('/api/mdm/dpc/policy', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify(policy),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    policy?: DirectDpcPolicy;
+    error?: string;
+  };
+  if (!res.ok || !body.policy) {
+    throw new Error(body.error || `Unable to save Direct DPC policy (HTTP ${res.status}).`);
+  }
+  return body.policy;
+}
+
+export async function fetchDirectDpcCommands(firebaseIdToken: string): Promise<DirectDpcCommand[]> {
+  const res = await fetch('/api/mdm/dpc/commands', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    commands?: DirectDpcCommand[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Unable to load DPC commands (HTTP ${res.status}).`);
+  }
+  return Array.isArray(body.commands) ? body.commands : [];
+}
+
+export async function enqueueDirectDpcCommand(
+  firebaseIdToken: string,
+  deviceId: string,
+  type: DirectDpcCommandType
+): Promise<DirectDpcCommand> {
+  const res = await fetch('/api/mdm/dpc/command', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({ deviceId, type }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    command?: DirectDpcCommand;
+    error?: string;
+  };
+  if (!res.ok || !body.command) {
+    throw new Error(body.error || `Unable to queue command (HTTP ${res.status}).`);
+  }
+  return body.command;
+}
+
+export async function downloadDirectDpcAgentZip(
+  firebaseIdToken: string,
+  serverOrigin: string
+): Promise<Blob> {
+  const res = await fetch('/api/mdm/dpc/agent-project.zip', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({ serverOrigin }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Unable to build Android DPC project (HTTP ${res.status}).`);
+  }
+  return res.blob();
+}
+

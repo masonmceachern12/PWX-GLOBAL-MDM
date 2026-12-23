@@ -716,7 +716,7 @@ chrome.runtime.sendMessage({ type: 'PWX_COLLECT_TELEMETRY' }, (resp) => {
   };
 }
 
-function createZipBuffer(files: Record<string, Buffer>): Buffer {
+export function createZipBuffer(files: Record<string, Buffer>): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;

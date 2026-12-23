@@ -31,6 +31,15 @@ import {
   sanitizePolicyId,
   verifyMdmCheckinToken,
 } from './server/mdmApi.ts';
+import {
+  buildDirectDpcAgentZip,
+  enqueueDirectDpcCommand,
+  getDirectDpcPolicy,
+  listDirectDpcCommands,
+  popDirectDpcCommands,
+  saveDirectDpcPolicy,
+  type DirectDpcCommandType,
+} from './server/directDpc.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -951,6 +960,130 @@ async function startServer() {
       res.send(script);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to generate Windows script.';
+      res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
+    }
+  });
+
+  // =========================================================================
+  // Direct Android Device Owner MDM (Zero Google Cloud Quota)
+  // =========================================================================
+
+  app.get('/api/mdm/dpc/policy', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ policy: getDirectDpcPolicy(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load Direct DPC policy.',
+      });
+    }
+  });
+
+  app.put('/api/mdm/dpc/policy', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const saved = saveDirectDpcPolicy(uid, (req.body || {}) as Record<string, unknown>);
+      res.json({ ok: true, policy: saved });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save Direct DPC policy.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/dpc/commands', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ commands: listDirectDpcCommands(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load DPC commands.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/command', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as { deviceId?: unknown; type?: unknown };
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
+      const type = (typeof body.type === 'string' ? body.type.trim().toUpperCase() : '') as DirectDpcCommandType;
+      const command = enqueueDirectDpcCommand(uid, deviceId, type);
+      res.json({ ok: true, command });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to queue DPC command.';
+      res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/mdm/dpc/sync', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const record = recordMdmCheckin(ownerId, { ...body, platform: 'Android' }, req.ip || '—');
+      const policy = getDirectDpcPolicy(ownerId);
+      const pendingCommands = popDirectDpcCommands(ownerId, record.deviceId);
+      res.json({ ok: true, record, policy, pendingCommands });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid DPC sync payload.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/agent-project.zip', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as { serverOrigin?: unknown };
+      const origin = resolveRequestOrigin(
+        req,
+        typeof body.serverOrigin === 'string' ? body.serverOrigin : undefined
+      );
+      const checkinToken = mintMdmCheckinToken(uid);
+      const zipBuffer = buildDirectDpcAgentZip(origin, checkinToken);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="pwx-global-android-dpc.zip"'
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to generate Android DPC project.';
       res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
     }
   });

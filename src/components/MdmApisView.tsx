@@ -52,8 +52,9 @@ import {
   ManagedPlayIframeModal,
   type ManagedPlayTargetBucket,
 } from './ManagedPlayIframeModal';
+import { DirectAndroidMdmPanel } from './DirectAndroidMdmPanel';
 
-type ApiTab = 'android' | 'apple' | 'windows' | 'checkin';
+type ApiTab = 'direct-android' | 'android' | 'apple' | 'windows' | 'checkin';
 
 const ANDROID_ENABLE_URL = `https://console.cloud.google.com/apis/library/androidmanagement.googleapis.com?project=${firebaseConfig.projectId}`;
 const ENTERPRISE_STORAGE_KEY = 'pwx_android_mdm_enterprise';
@@ -629,6 +630,7 @@ export function MdmApisView() {
         {(
           [
             { id: 'android', label: 'Android Management API', icon: Smartphone },
+            { id: 'direct-android', label: 'Direct Android MDM (No Quota)', icon: QrCode },
             { id: 'apple', label: 'Apple iOS / macOS Profile', icon: ShieldCheck },
             { id: 'windows', label: 'Windows & Enrolled Agents', icon: Monitor },
             { id: 'checkin', label: 'Check-In REST API', icon: Terminal },
@@ -654,6 +656,11 @@ export function MdmApisView() {
           );
         })}
       </div>
+
+      {/* =================================================================== */}
+      {/* TAB 0: DIRECT ANDROID DEVICE OWNER MDM (ZERO GOOGLE QUOTA)          */}
+      {/* =================================================================== */}
+      {tab === 'direct-android' && <DirectAndroidMdmPanel />}
 
       {/* =================================================================== */}
       {/* TAB 1: REAL GOOGLE ANDROID MANAGEMENT API                           */}
