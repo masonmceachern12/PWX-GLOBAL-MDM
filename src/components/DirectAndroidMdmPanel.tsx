@@ -134,8 +134,8 @@ export function DirectAndroidMdmPanel() {
         fetchDirectDpcPolicy(idToken),
         fetchMdmCheckinDevices(idToken),
         fetchDirectDpcCommands(idToken),
-        fetchHostedDpcApk(idToken, browserOrigin),
-        fetchDpcApkUploadToken(idToken, browserOrigin),
+        fetchHostedDpcApk(idToken, browserOrigin).catch(() => null),
+        fetchDpcApkUploadToken(idToken, browserOrigin).catch(() => ({ token: '', serverUrl: '' })),
       ]);
       setCheckinToken(tokenRes.token);
       setUploadToken(uploadInfo.token);
@@ -350,12 +350,14 @@ export function DirectAndroidMdmPanel() {
       const result = await syncHostedDpcApkFromGithub(idToken, githubRepo, {
         origin: serverOrigin || window.location.origin,
       });
-      setHostedApk(result.apk);
+      if (result.hostedLocally) {
+        setHostedApk(result.apk);
+      }
       setApkDownloadUrl(result.apk.downloadUrl);
       if (result.apk.signatureChecksum) {
         setChecksumMode('signature');
         setSignatureChecksum(result.apk.signatureChecksum);
-      } else {
+      } else if (result.apk.packageChecksum) {
         setChecksumMode('package');
         setSignatureChecksum(result.apk.packageChecksum);
       }
@@ -368,7 +370,9 @@ export function DirectAndroidMdmPanel() {
       }
       setFeedback({
         type: 'ok',
-        text: `Pulled ${result.releaseName} from ${result.repo} straight onto this site and auto-filled your QR URL, checksum, and OTA update settings.`,
+        text: result.hostedLocally
+          ? `Pulled ${result.releaseName} from ${result.repo} straight onto this site and auto-filled your QR URL, checksum, and OTA update settings.`
+          : `Found ${result.releaseName} on ${result.repo} and auto-filled the direct GitHub APK link${result.apk.signatureChecksum ? ', checksum,' : ''} and OTA version code (running on a static host without local APK storage).`,
       });
     } catch (err) {
       setFeedback({

@@ -1311,7 +1311,16 @@ export async function syncHostedDpcApkFromGithub(
   firebaseIdToken: string,
   repo: string,
   options?: { githubToken?: string; origin?: string }
-): Promise<{ apk: HostedDpcApkInfo; repo: string; releaseName: string }> {
+): Promise<{ apk: HostedDpcApkInfo; repo: string; releaseName: string; hostedLocally: boolean }> {
+  const cleanRepo = repo
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+  if (!/^[A-Za-z0-9_.-]{1,64}\/[A-Za-z0-9_.-]{1,100}$/.test(cleanRepo)) {
+    throw new Error('Enter a valid GitHub repo in owner/repo format.');
+  }
+
   const res = await fetch('/api/mdm/dpc/github-sync', {
     method: 'POST',
     headers: {
@@ -1319,11 +1328,73 @@ export async function syncHostedDpcApkFromGithub(
       Authorization: `Bearer ${firebaseIdToken}`,
     },
     body: JSON.stringify({
-      repo,
+      repo: cleanRepo,
       githubToken: options?.githubToken || undefined,
       origin: options?.origin || undefined,
     }),
   });
+
+  if (res.status === 404 || res.status === 405) {
+    // Static host (e.g. Cloudflare Workers / preview) doesn't run Express POST /api routes.
+    // Fall back directly to GitHub's public CORS-enabled Releases API.
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+    };
+    if (options?.githubToken?.trim()) {
+      ghHeaders.Authorization = `Bearer ${options.githubToken.trim()}`;
+    }
+    const relRes = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+      headers: ghHeaders,
+    });
+    if (!relRes.ok) {
+      if (relRes.status === 404) {
+        throw new Error(
+          `No GitHub Release found yet for ${cleanRepo}. Push this repo to GitHub and wait for the Android APK workflow to finish.`
+        );
+      }
+      throw new Error(`GitHub Releases API returned HTTP ${relRes.status}.`);
+    }
+    const relJson = (await relRes.json()) as {
+      name?: string;
+      body?: string;
+      tag_name?: string;
+      assets?: Array<{
+        name?: string;
+        browser_download_url?: string;
+        size?: number;
+      }>;
+    };
+    const assets = Array.isArray(relJson.assets) ? relJson.assets : [];
+    const apkAsset = assets.find(
+      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+    );
+    if (!apkAsset || !apkAsset.browser_download_url) {
+      throw new Error('Latest GitHub Release does not contain an .apk file yet.');
+    }
+    const relBody = String(relJson.body || '');
+    const verMatch =
+      relBody.match(/VERSION_CODE:\s*(\d+)/i) ||
+      String(relJson.name || '').match(/\(v(\d+)\)/i) ||
+      String(relJson.tag_name || '').match(/v(\d+)/i);
+    const sigMatch = relBody.match(/SIG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
+    return {
+      repo: cleanRepo,
+      releaseName: relJson.name || relJson.tag_name || 'latest',
+      hostedLocally: false,
+      apk: {
+        ownerId: '',
+        publicId: '',
+        sizeBytes: apkAsset.size || 0,
+        packageChecksum: '',
+        signatureChecksum: sigMatch ? sigMatch[1] : '',
+        versionCode: verMatch ? Number(verMatch[1]) : 0,
+        originalName: apkAsset.name || 'pwx-global-mdm-agent.apk',
+        uploadedAtIso: new Date().toISOString(),
+        downloadUrl: apkAsset.browser_download_url,
+      },
+    };
+  }
+
   const body = (await res.json().catch(() => ({}))) as {
     apk?: HostedDpcApkInfo;
     repo?: string;
@@ -1335,8 +1406,9 @@ export async function syncHostedDpcApkFromGithub(
   }
   return {
     apk: body.apk,
-    repo: body.repo || repo,
+    repo: body.repo || cleanRepo,
     releaseName: body.releaseName || 'latest',
+    hostedLocally: true,
   };
 }
 
