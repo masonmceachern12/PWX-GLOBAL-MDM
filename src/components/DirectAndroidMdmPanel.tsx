@@ -5,7 +5,9 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
   ExternalLink,
+  KeyRound,
   Lock,
   QrCode,
   RefreshCw,
@@ -43,6 +45,10 @@ import {
 } from '../services/mdmApiService';
 import { formatIsoDate } from '../services/chromeAdminService';
 import { DirectDpcScriptsSection } from './DirectDpcScriptsSection';
+import {
+  generateAndroidKeystore,
+  type GeneratedAndroidKeystore,
+} from '../utils/generateAndroidKeystore';
 
 type PanelSubTab = 'policies' | 'scripts' | 'qr' | 'devices';
 
@@ -309,6 +315,8 @@ export function DirectAndroidMdmPanel({
   const [wifiPassword, setWifiPassword] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrJsonPreview, setQrJsonPreview] = useState('');
+  const [generatedKeystore, setGeneratedKeystore] = useState<GeneratedAndroidKeystore | null>(null);
+  const [generatingKeystore, setGeneratingKeystore] = useState(false);
 
   const getIdToken = useCallback(async () => {
     if (!user) throw new Error('Sign in required.');
@@ -1860,37 +1868,159 @@ export function DirectAndroidMdmPanel({
             </div>
           )}
 
-          {/* Persistent Release Keystore Guide for Silent Updates Without Re-Enroll */}
-          <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg space-y-2.5 text-xs text-amber-950">
-            <div className="font-bold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>One-Time Permanent Signing Key (Required to Update Without Re-Enrolling)</span>
+          {/* Persistent Release Keystore Generator for Silent Updates Without Re-Enroll */}
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg space-y-3 text-xs text-amber-950">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 max-w-2xl">
+                <div className="font-bold flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>One-Time Permanent Signing Key (Update Later Without Factory Reset)</span>
+                </div>
+                <p>
+                  No terminal or <span className="font-mono">keytool</span> needed. Click below to generate a permanent RSA-2048 signing keystore right inside your browser (never uploaded anywhere), paste the 4 values into GitHub Secrets once, and every future build will update enrolled phones silently.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={generatingKeystore}
+                  onClick={async () => {
+                    setGeneratingKeystore(true);
+                    setFeedback(null);
+                    try {
+                      const ks = await generateAndroidKeystore('pwxmdm', 'PWX Global MDM', 'PWX Global');
+                      setGeneratedKeystore(ks);
+                      setFeedback({
+                        type: 'ok',
+                        text: 'Generated your permanent RSA-2048 signing key in this browser. Download the .p12 backup and paste the 4 values into GitHub Secrets.',
+                      });
+                    } catch (err) {
+                      setFeedback({
+                        type: 'err',
+                        text: err instanceof Error ? err.message : 'Unable to generate signing keystore.',
+                      });
+                    } finally {
+                      setGeneratingKeystore(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {generatingKeystore
+                      ? 'Generating...'
+                      : generatedKeystore
+                        ? 'Generate New Key'
+                        : 'Generate Permanent Key'}
+                  </span>
+                </button>
+                {/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(githubRepo.trim()) && (
+                  <a
+                    href={`https://github.com/${githubRepo.trim()}/settings/secrets/actions/new`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-amber-950 bg-white border border-amber-300 rounded-lg hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open GitHub Secrets</span>
+                  </a>
+                )}
+              </div>
             </div>
-            <p>
-              Android only lets a Device Owner app update itself silently—<strong>with zero re-enrollment or factory reset</strong>—when every future APK is signed with the <strong>exact same keystore</strong> and a strictly higher <span className="font-mono">VERSION_CODE</span> (GitHub Actions automatically increments <span className="font-mono">github.run_number</span>). Without a permanent keystore secret, each debug build generates a new key and Android blocks the update.
-            </p>
-            <div className="bg-white border border-amber-200 rounded-md p-2.5 font-mono text-[11px] text-slate-800 space-y-1 overflow-x-auto">
-              <div>keytool -genkeypair -v -keystore pwx-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pwxmdm</div>
-              <div>base64 -w0 pwx-release.jks</div>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span>
-                Add these 4 GitHub repository Secrets once: <span className="font-mono font-semibold">KEYSTORE_BASE64</span>, <span className="font-mono font-semibold">KEYSTORE_PASSWORD</span>, <span className="font-mono font-semibold">KEY_ALIAS</span>, <span className="font-mono font-semibold">KEY_PASSWORD</span>.
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  void handleCopy(
-                    'keystoreCmd',
-                    'keytool -genkeypair -v -keystore pwx-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pwxmdm && base64 -w0 pwx-release.jks'
-                  )
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-amber-950 bg-white border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap shrink-0"
-              >
-                <Copy className="w-3 h-3" />
-                <span>{copiedKey === 'keystoreCmd' ? 'Copied' : 'Copy Command'}</span>
-              </button>
-            </div>
+
+            {generatedKeystore && (
+              <div className="bg-white border border-amber-300 rounded-lg p-3.5 space-y-3 text-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-600">
+                    Valid until <span className="font-mono font-semibold text-slate-800">{generatedKeystore.validUntilIso.slice(0, 10)}</span> · Signature Checksum:{' '}
+                    <span className="font-mono font-semibold text-slate-800 break-all">{generatedKeystore.signatureChecksum}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const copyBuf = new ArrayBuffer(generatedKeystore.p12Bytes.byteLength);
+                        new Uint8Array(copyBuf).set(generatedKeystore.p12Bytes);
+                        const blob = new Blob([copyBuf], { type: 'application/x-pkcs12' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'pwx-release.p12';
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Download .p12 Backup</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGeneratedKeystore(null)}
+                      className="px-2 py-1 text-[11px] font-semibold text-slate-600 bg-slate-100 rounded hover:bg-slate-200 whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      ['KEYSTORE_BASE64', generatedKeystore.keystoreBase64, true],
+                      ['KEYSTORE_PASSWORD', generatedKeystore.keystorePassword, false],
+                      ['KEY_ALIAS', generatedKeystore.keyAlias, false],
+                      ['KEY_PASSWORD', generatedKeystore.keyPassword, false],
+                    ] as Array<[string, string, boolean]>
+                  ).map(([secretName, secretValue, truncate]) => (
+                    <div
+                      key={secretName}
+                      className="border border-slate-200 rounded-md p-2.5 bg-slate-50 flex items-center justify-between gap-2 min-w-0"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono font-bold text-[11px] text-slate-900">{secretName}</div>
+                        <div className="font-mono text-[10px] text-slate-600 truncate">
+                          {truncate ? `${secretValue.slice(0, 32)}... (${secretValue.length} chars)` : secretValue}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`secret_${secretName}`, secretValue)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-100 shrink-0"
+                      >
+                        {copiedKey === `secret_${secretName}` ? (
+                          <>
+                            <Check className="w-3 h-3 text-green-800" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded p-2">
+                  Save the <span className="font-mono">pwx-release.p12</span> backup somewhere private. Once all 4 secrets are pasted into GitHub Secrets, push any commit (or re-run the workflow) to build your permanent release APK (<span className="font-mono">app-release.apk</span>).
+                </p>
+              </div>
+            )}
+
+            <details className="text-[11px]">
+              <summary className="cursor-pointer font-semibold text-amber-900 hover:text-amber-950">
+                Or generate via terminal (keytool)
+              </summary>
+              <div className="mt-2 bg-white border border-amber-200 rounded-md p-2.5 font-mono text-[11px] text-slate-800 space-y-1 overflow-x-auto">
+                <div>keytool -genkeypair -v -keystore pwx-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pwxmdm</div>
+                <div>base64 -w0 pwx-release.jks</div>
+              </div>
+            </details>
           </div>
         </form>
       )}
