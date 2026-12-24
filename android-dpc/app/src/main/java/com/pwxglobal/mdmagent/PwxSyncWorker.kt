@@ -57,6 +57,8 @@ class PwxSyncWorker(
             put("batteryPct", batteryPct)
             put("agentVersionCode", PwxPolicyEnforcer.currentVersionCode(applicationContext))
             put("lastUpdateStatus", PwxConfig.lastUpdateStatus(applicationContext))
+            put("accessibilityEnabled", PwxRemoteAccessibilityService.isEnabled())
+            put("remoteSessionActive", PwxRemoteAccessibilityService.isAnySessionActive())
         }
 
         return try {
@@ -133,6 +135,26 @@ class PwxSyncWorker(
                         scripts
                     )
                     if (log != null) logsToSend.put(log)
+                }
+            }
+
+            val hasExplicitAvScan = (0 until (commands?.length() ?: 0)).any { idx ->
+                commands?.optJSONObject(idx)?.optString("type") == "SCAN_ANTIVIRUS"
+            }
+            if (!hasExplicitAvScan && (policy?.optBoolean("avScanEnabled", true) != false)) {
+                val intervalHours = (policy?.optInt("avScanIntervalHours", 6) ?: 6).coerceIn(1, 168)
+                val intervalMs = intervalHours * 60L * 60L * 1000L
+                val lastScan = PwxConfig.lastAvScanMs(applicationContext)
+                if (System.currentTimeMillis() - lastScan >= intervalMs) {
+                    val autoSuspend = policy?.optBoolean("avAutoSuspendMalicious", false) ?: false
+                    val avLog = PwxAntivirusScanner.scanAndReport(
+                        context = applicationContext,
+                        serverUrl = serverUrl,
+                        token = token,
+                        autoSuspendMalicious = autoSuspend,
+                        forceFullScan = false
+                    )
+                    if (avLog != null) logsToSend.put(avLog)
                 }
             }
 

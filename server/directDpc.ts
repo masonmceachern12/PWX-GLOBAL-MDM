@@ -17,7 +17,12 @@ export type DirectDpcCommandType =
   | 'CLEAR_APP_DATA'
   | 'BUGREPORT'
   | 'RUN_SCRIPT'
-  | 'UPDATE_AGENT';
+  | 'UPDATE_AGENT'
+  | 'UPDATE_ALL_PLAY_APPS'
+  | 'REQUEST_REMOTE_SUPPORT'
+  | 'START_REMOTE_CONTROL'
+  | 'STOP_REMOTE_SUPPORT'
+  | 'SCAN_ANTIVIRUS';
 
 export interface DirectDpcPolicy {
   ownerId: string;
@@ -156,6 +161,12 @@ export interface DirectDpcPolicy {
   // Silent OTA Agent Self-Update
   agentUpdateUrl: string;
   agentUpdateVersionCode: number;
+  // Remote Control Mode: 'request' (user approval prompt) or 'enforced' (admin-managed unattended via Accessibility API 30+)
+  remoteControlMode: 'request' | 'enforced';
+  // Silent Background Antivirus Scanning
+  avScanEnabled: boolean;
+  avAutoSuspendMalicious: boolean;
+  avScanIntervalHours: number;
 }
 
 export interface DirectDpcScriptAction {
@@ -231,6 +242,11 @@ export const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
   'BUGREPORT',
   'RUN_SCRIPT',
   'UPDATE_AGENT',
+  'UPDATE_ALL_PLAY_APPS',
+  'REQUEST_REMOTE_SUPPORT',
+  'START_REMOTE_CONTROL',
+  'STOP_REMOTE_SUPPORT',
+  'SCAN_ANTIVIRUS',
 ]);
 
 export const ALLOWED_DPM_SCRIPT_ACTIONS = new Set<string>([
@@ -625,6 +641,10 @@ export function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     longSupportMessage: '',
     agentUpdateUrl: '',
     agentUpdateVersionCode: 0,
+    remoteControlMode: 'request',
+    avScanEnabled: true,
+    avAutoSuspendMalicious: false,
+    avScanIntervalHours: 6,
   };
 }
 
@@ -771,6 +791,10 @@ export function saveDirectDpcPolicy(
     longSupportMessage: sanitizeText(input.longSupportMessage, 1000),
     agentUpdateUrl: sanitizeHttpsUrl(input.agentUpdateUrl),
     agentUpdateVersionCode: clampInt(input.agentUpdateVersionCode, 0, 2000000000, 0),
+    remoteControlMode: input.remoteControlMode === 'enforced' ? 'enforced' : 'request',
+    avScanEnabled: input.avScanEnabled !== false,
+    avAutoSuspendMalicious: Boolean(input.avAutoSuspendMalicious),
+    avScanIntervalHours: clampInt(input.avScanIntervalHours, 1, 168, 6),
   };
 
   policyStore.set(ownerId, policy);
@@ -1264,3 +1288,516 @@ export function buildDirectDpcAgentZip(serverOrigin: string, checkinToken: strin
   }
   return createZipBuffer(zipEntries);
 }
+
+// ============================================================================
+// Remote Support / Enforced Remote Control Relay (In-Memory Ephemeral Store)
+// ============================================================================
+
+export interface RemoteFrameRecord {
+  imageBase64: string;
+  width: number;
+  height: number;
+  accessibilityEnabled: boolean;
+  captureSource?: 'media_projection' | 'enforced_accessibility';
+  updatedAtMs: number;
+  updatedAtIso: string;
+}
+
+export interface RemoteActionRecord {
+  type: 'tap' | 'swipe' | 'back' | 'home' | 'recents' | 'stop';
+  x?: number;
+  y?: number;
+  x2?: number;
+  y2?: number;
+  ts: number;
+}
+
+const remoteFrames = new Map<string, RemoteFrameRecord>();
+const remoteActions = new Map<string, RemoteActionRecord[]>();
+const REMOTE_ALLOWED_ACTIONS = new Set<RemoteActionRecord['type']>([
+  'tap',
+  'swipe',
+  'back',
+  'home',
+  'recents',
+  'stop',
+]);
+
+function remoteKey(ownerId: string, deviceId: string): string {
+  return `${ownerId}::${deviceId}`;
+}
+
+export function sanitizeDeviceId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 96);
+}
+
+export function storeRemoteFrameAndPopActions(
+  ownerId: string,
+  body: Record<string, unknown>
+): RemoteActionRecord[] {
+  const deviceId = sanitizeDeviceId(body.deviceId);
+  const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+  if (!deviceId || !imageBase64 || imageBase64.length > 400_000 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
+    throw new Error('Invalid remote frame payload.');
+  }
+  const key = remoteKey(ownerId, deviceId);
+  const captureSource =
+    body.captureSource === 'enforced_accessibility'
+      ? 'enforced_accessibility'
+      : 'media_projection';
+  remoteFrames.set(key, {
+    imageBase64,
+    width: clampInt(body.width, 100, 1920, 540),
+    height: clampInt(body.height, 100, 2400, 960),
+    accessibilityEnabled: Boolean(body.accessibilityEnabled),
+    captureSource,
+    updatedAtMs: Date.now(),
+    updatedAtIso: new Date().toISOString(),
+  });
+  const pending = remoteActions.get(key) || [];
+  if (pending.length > 0) {
+    remoteActions.delete(key);
+  }
+  return pending.slice(0, 20);
+}
+
+export function getActiveRemoteFrame(ownerId: string, deviceId: string): RemoteFrameRecord | null {
+  const cleanId = sanitizeDeviceId(deviceId);
+  if (!cleanId) return null;
+  const frame = remoteFrames.get(remoteKey(ownerId, cleanId));
+  if (!frame || Date.now() - frame.updatedAtMs > 15_000) {
+    return null;
+  }
+  return frame;
+}
+
+export function enqueueRemoteAction(
+  ownerId: string,
+  deviceId: string,
+  body: Record<string, unknown>
+): number {
+  const cleanId = sanitizeDeviceId(deviceId);
+  const type = String(body.type || '').trim() as RemoteActionRecord['type'];
+  if (!cleanId || !REMOTE_ALLOWED_ACTIONS.has(type)) {
+    throw new Error('Unsupported remote action type.');
+  }
+  const norm = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+  };
+  const action: RemoteActionRecord = { type, ts: Date.now() };
+  if (type === 'tap') {
+    action.x = norm(body.x);
+    action.y = norm(body.y);
+  } else if (type === 'swipe') {
+    action.x = norm(body.x);
+    action.y = norm(body.y);
+    action.x2 = norm(body.x2);
+    action.y2 = norm(body.y2);
+  }
+  const key = remoteKey(ownerId, cleanId);
+  const existing = remoteActions.get(key) || [];
+  existing.push(action);
+  remoteActions.set(key, existing.slice(-20));
+  if (type === 'stop') {
+    remoteFrames.delete(key);
+  }
+  return existing.length;
+}
+
+// ============================================================================
+// Silent Background Antivirus API (VirusTotal v3 / MalwareBazaar / Heuristic)
+// ============================================================================
+
+export type AvVerdict = 'clean' | 'suspicious' | 'malicious' | 'unknown';
+export type AvProviderSource = 'virustotal' | 'malwarebazaar' | 'local_heuristic';
+
+export interface AvAppFinding {
+  packageName: string;
+  appName: string;
+  versionName: string;
+  versionCode: number;
+  sha256: string;
+  installerPackage: string;
+  sizeBytes: number;
+  riskyPermissions: string[];
+  verdict: AvVerdict;
+  source: AvProviderSource;
+  maliciousCount: number;
+  suspiciousCount: number;
+  totalEngines: number;
+  detail: string;
+  reportUrl: string;
+  scannedAtIso: string;
+}
+
+export interface AvDeviceReport {
+  ownerId: string;
+  deviceId: string;
+  deviceName: string;
+  lastScanAtIso: string;
+  provider: AvProviderSource;
+  scannedCount: number;
+  maliciousCount: number;
+  suspiciousCount: number;
+  cleanCount: number;
+  findings: AvAppFinding[];
+}
+
+const AV_REPORTS_PATH = path.join(DATA_DIR, 'direct-dpc-av-reports.json');
+const avReportStore = new Map<string, AvDeviceReport>();
+const avHashCache = new Map<string, { expiresAtMs: number; result: Omit<AvAppFinding, 'packageName' | 'appName' | 'versionName' | 'versionCode' | 'sha256' | 'installerPackage' | 'sizeBytes' | 'riskyPermissions' | 'scannedAtIso'> }>();
+let avReportsLoaded = false;
+
+function loadAvReportsOnce(): void {
+  if (avReportsLoaded) return;
+  avReportsLoaded = true;
+  try {
+    if (fs.existsSync(AV_REPORTS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(AV_REPORTS_PATH, 'utf8')) as Record<string, AvDeviceReport>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v.ownerId === 'string' && typeof v.deviceId === 'string') {
+          avReportStore.set(k, v);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file
+  }
+}
+
+function persistAvReports(): void {
+  try {
+    ensureDataDir();
+    const obj: Record<string, AvDeviceReport> = {};
+    for (const [k, v] of avReportStore.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(AV_REPORTS_PATH, JSON.stringify(obj, null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
+export function getAvProviderStatus(): {
+  virusTotalConfigured: boolean;
+  malwareBazaarConfigured: boolean;
+  activeProvider: AvProviderSource;
+} {
+  const vt = Boolean(process.env.VIRUSTOTAL_API_KEY?.trim());
+  const mb = Boolean(process.env.ABUSECH_AUTH_KEY?.trim());
+  return {
+    virusTotalConfigured: vt,
+    malwareBazaarConfigured: mb,
+    activeProvider: vt ? 'virustotal' : mb ? 'malwarebazaar' : 'local_heuristic',
+  };
+}
+
+const TRUSTED_INSTALLERS = new Set([
+  'com.android.vending',
+  'com.google.android.feedback',
+  'com.samsung.android.app.spage',
+  'com.sec.android.app.samsungapps',
+  'com.amazon.venezia',
+  'com.pwxglobal.mdmagent',
+]);
+
+async function lookupHashIntel(
+  sha256: string,
+  installerPackage: string,
+  riskyPermissions: string[]
+): Promise<{
+  verdict: AvVerdict;
+  source: AvProviderSource;
+  maliciousCount: number;
+  suspiciousCount: number;
+  totalEngines: number;
+  detail: string;
+  reportUrl: string;
+}> {
+  const cached = avHashCache.get(sha256);
+  if (cached && cached.expiresAtMs > Date.now()) {
+    return cached.result;
+  }
+
+  const vtKey = process.env.VIRUSTOTAL_API_KEY?.trim();
+  if (vtKey) {
+    try {
+      const vtRes = await fetch(`https://www.virustotal.com/api/v3/files/${sha256}`, {
+        headers: { 'x-apikey': vtKey, Accept: 'application/json' },
+      });
+      if (vtRes.ok) {
+        const vtJson = (await vtRes.json()) as {
+          data?: {
+            attributes?: {
+              last_analysis_stats?: {
+                malicious?: number;
+                suspicious?: number;
+                harmless?: number;
+                undetected?: number;
+              };
+            };
+          };
+        };
+        const stats = vtJson.data?.attributes?.last_analysis_stats || {};
+        const mal = Number(stats.malicious || 0);
+        const sus = Number(stats.suspicious || 0);
+        const harm = Number(stats.harmless || 0);
+        const undet = Number(stats.undetected || 0);
+        const total = mal + sus + harm + undet;
+        const verdict: AvVerdict =
+          mal >= 2 ? 'malicious' : mal >= 1 || sus >= 2 ? 'suspicious' : 'clean';
+        const result = {
+          verdict,
+          source: 'virustotal' as const,
+          maliciousCount: mal,
+          suspiciousCount: sus,
+          totalEngines: total,
+          detail:
+            total > 0
+              ? `VirusTotal: ${mal}/${total} malicious, ${sus} suspicious.`
+              : 'VirusTotal: hash record found with no engine detections.',
+          reportUrl: `https://www.virustotal.com/gui/file/${sha256}`,
+        };
+        avHashCache.set(sha256, { expiresAtMs: Date.now() + 24 * 60 * 60 * 1000, result });
+        return result;
+      }
+      if (vtRes.status === 404) {
+        const fallback = evaluateHeuristic(installerPackage, riskyPermissions, 'virustotal', 'Hash not yet indexed on VirusTotal.');
+        return {
+          ...fallback,
+          reportUrl: `https://www.virustotal.com/gui/file/${sha256}`,
+        };
+      }
+    } catch {
+      // Fall through to MalwareBazaar or local heuristic
+    }
+  }
+
+  const mbKey = process.env.ABUSECH_AUTH_KEY?.trim();
+  if (mbKey) {
+    try {
+      const form = new URLSearchParams({ query: 'get_info', hash: sha256 });
+      const mbRes = await fetch('https://mb-api.abuse.ch/api/v1/', {
+        method: 'POST',
+        headers: {
+          'Auth-Key': mbKey,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: form.toString(),
+      });
+      if (mbRes.ok) {
+        const mbJson = (await mbRes.json()) as {
+          query_status?: string;
+          data?: Array<{ signature?: string | null }>;
+        };
+        if (mbJson.query_status === 'ok' && Array.isArray(mbJson.data) && mbJson.data.length > 0) {
+          const sig = sanitizeText(mbJson.data[0]?.signature || 'Known Malware', 80);
+          const result = {
+            verdict: 'malicious' as const,
+            source: 'malwarebazaar' as const,
+            maliciousCount: 1,
+            suspiciousCount: 0,
+            totalEngines: 1,
+            detail: `MalwareBazaar match: ${sig}`,
+            reportUrl: `https://bazaar.abuse.ch/sample/${sha256}/`,
+          };
+          avHashCache.set(sha256, { expiresAtMs: Date.now() + 24 * 60 * 60 * 1000, result });
+          return result;
+        }
+        if (mbJson.query_status === 'hash_not_found') {
+          const cleanRes = evaluateHeuristic(installerPackage, riskyPermissions, 'malwarebazaar', 'Not listed in MalwareBazaar.');
+          avHashCache.set(sha256, { expiresAtMs: Date.now() + 6 * 60 * 60 * 1000, result: cleanRes });
+          return cleanRes;
+        }
+      }
+    } catch {
+      // Fall through to local heuristic
+    }
+  }
+
+  return evaluateHeuristic(
+    installerPackage,
+    riskyPermissions,
+    'local_heuristic',
+    'Heuristic check (configure VIRUSTOTAL_API_KEY on server for full engine lookup).'
+  );
+}
+
+function evaluateHeuristic(
+  installerPackage: string,
+  riskyPermissions: string[],
+  source: AvProviderSource,
+  baseNote: string
+): {
+  verdict: AvVerdict;
+  source: AvProviderSource;
+  maliciousCount: number;
+  suspiciousCount: number;
+  totalEngines: number;
+  detail: string;
+  reportUrl: string;
+} {
+  const isSideloaded = !installerPackage || !TRUSTED_INSTALLERS.has(installerPackage);
+  const permSet = new Set(riskyPermissions);
+  const hasAccessibility = permSet.has('BIND_ACCESSIBILITY_SERVICE');
+  const hasSms = permSet.has('READ_SMS') || permSet.has('RECEIVE_SMS') || permSet.has('SEND_SMS');
+  const hasDropper = permSet.has('REQUEST_INSTALL_PACKAGES');
+  const hasOverlay = permSet.has('SYSTEM_ALERT_WINDOW');
+
+  if (isSideloaded && hasAccessibility && (hasSms || hasDropper || hasOverlay)) {
+    return {
+      verdict: 'suspicious',
+      source,
+      maliciousCount: 0,
+      suspiciousCount: 1,
+      totalEngines: 1,
+      detail: `Sideloaded app combines Accessibility with ${riskyPermissions.join(', ')}. ${baseNote}`,
+      reportUrl: '',
+    };
+  }
+  if (isSideloaded && riskyPermissions.length >= 4) {
+    return {
+      verdict: 'suspicious',
+      source,
+      maliciousCount: 0,
+      suspiciousCount: 1,
+      totalEngines: 1,
+      detail: `Sideloaded app requests ${riskyPermissions.length} high-risk permissions. ${baseNote}`,
+      reportUrl: '',
+    };
+  }
+  return {
+    verdict: 'clean',
+    source,
+    maliciousCount: 0,
+    suspiciousCount: 0,
+    totalEngines: 1,
+    detail: baseNote,
+    reportUrl: '',
+  };
+}
+
+export async function processAvScanSubmission(
+  ownerId: string,
+  body: Record<string, unknown>
+): Promise<{
+  report: AvDeviceReport;
+  maliciousPackages: string[];
+  provider: AvProviderSource;
+}> {
+  loadAvReportsOnce();
+  const deviceId = sanitizeDeviceId(body.deviceId);
+  if (!deviceId || deviceId.length < 3) {
+    throw new Error('Valid deviceId is required.');
+  }
+  const deviceName = sanitizeText(body.deviceName, 80) || deviceId;
+  const fullScan = Boolean(body.fullScan);
+  const appsRaw = Array.isArray(body.apps) ? body.apps.slice(0, 80) : [];
+  const now = new Date().toISOString();
+  const status = getAvProviderStatus();
+
+  const existing = avReportStore.get(remoteKey(ownerId, deviceId));
+  const findingsMap = new Map<string, AvAppFinding>();
+  if (!fullScan && existing) {
+    for (const f of existing.findings) {
+      findingsMap.set(f.packageName, f);
+    }
+  }
+
+  let externalLookups = 0;
+  for (const item of appsRaw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const packageName = sanitizePackageName(obj.packageName);
+    const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
+    if (!packageName || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+
+    const appName = sanitizeText(obj.appName, 80) || packageName;
+    const versionName = sanitizeText(obj.versionName, 40);
+    const versionCode = clampInt(obj.versionCode, 0, 2000000000, 0);
+    const installerPackage = sanitizePackageName(obj.installerPackage);
+    const sizeBytes = clampInt(obj.sizeBytes, 0, 200 * 1024 * 1024, 0);
+    const riskyPermissions = Array.isArray(obj.riskyPermissions)
+      ? obj.riskyPermissions
+          .map((p) => sanitizeText(p, 64))
+          .filter(Boolean)
+          .slice(0, 20)
+      : [];
+
+    // Cap live external lookups per request to stay responsive and respect free API rate limits
+    const allowExternal =
+      (status.virusTotalConfigured || status.malwareBazaarConfigured) &&
+      (avHashCache.has(sha256) || externalLookups < 12);
+    if (allowExternal && !avHashCache.has(sha256)) {
+      externalLookups += 1;
+    }
+
+    const intel = allowExternal
+      ? await lookupHashIntel(sha256, installerPackage, riskyPermissions)
+      : evaluateHeuristic(
+          installerPackage,
+          riskyPermissions,
+          'local_heuristic',
+          status.virusTotalConfigured || status.malwareBazaarConfigured
+            ? 'Queued for external hash check on next cycle.'
+            : 'Heuristic check (configure VIRUSTOTAL_API_KEY on server for full engine lookup).'
+        );
+
+    findingsMap.set(packageName, {
+      packageName,
+      appName,
+      versionName,
+      versionCode,
+      sha256,
+      installerPackage,
+      sizeBytes,
+      riskyPermissions,
+      ...intel,
+      scannedAtIso: now,
+    });
+  }
+
+  const findings = Array.from(findingsMap.values()).sort((a, b) => {
+    const rank = (v: AvVerdict) => (v === 'malicious' ? 0 : v === 'suspicious' ? 1 : v === 'unknown' ? 2 : 3);
+    return rank(a.verdict) - rank(b.verdict) || a.appName.localeCompare(b.appName);
+  });
+
+  const maliciousPackages = findings.filter((f) => f.verdict === 'malicious').map((f) => f.packageName);
+  const report: AvDeviceReport = {
+    ownerId,
+    deviceId,
+    deviceName,
+    lastScanAtIso: now,
+    provider: status.activeProvider,
+    scannedCount: findings.length,
+    maliciousCount: maliciousPackages.length,
+    suspiciousCount: findings.filter((f) => f.verdict === 'suspicious').length,
+    cleanCount: findings.filter((f) => f.verdict === 'clean').length,
+    findings: findings.slice(0, 120),
+  };
+
+  avReportStore.set(remoteKey(ownerId, deviceId), report);
+  persistAvReports();
+  return { report, maliciousPackages, provider: status.activeProvider };
+}
+
+export function listAvReports(ownerId: string): AvDeviceReport[] {
+  loadAvReportsOnce();
+  const rows: AvDeviceReport[] = [];
+  for (const r of avReportStore.values()) {
+    if (r.ownerId === ownerId) rows.push(r);
+  }
+  return rows.sort((a, b) => b.lastScanAtIso.localeCompare(a.lastScanAtIso));
+}
+
+export function deleteAvReport(ownerId: string, deviceId: string): boolean {
+  loadAvReportsOnce();
+  const cleanId = sanitizeDeviceId(deviceId);
+  if (!cleanId) return false;
+  const deleted = avReportStore.delete(remoteKey(ownerId, cleanId));
+  if (deleted) persistAvReports();
+  return deleted;
+}
+

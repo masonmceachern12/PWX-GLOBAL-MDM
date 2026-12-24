@@ -17,6 +17,8 @@ export interface MdmCheckinRecord {
   lastCheckInIso: string;
   agentVersionCode?: number | null;
   lastUpdateStatus?: string;
+  accessibilityEnabled?: boolean;
+  remoteSessionActive?: boolean;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -177,6 +179,8 @@ export function recordMdmCheckin(
     lastCheckInIso: new Date().toISOString(),
     ...(agentVersionCode !== null ? { agentVersionCode } : {}),
     ...(lastUpdateStatus ? { lastUpdateStatus } : {}),
+    ...(typeof body.accessibilityEnabled === 'boolean' ? { accessibilityEnabled: body.accessibilityEnabled } : {}),
+    ...(typeof body.remoteSessionActive === 'boolean' ? { remoteSessionActive: body.remoteSessionActive } : {}),
   };
 
   checkinStore.set(`${ownerId}::${deviceId}`, record);

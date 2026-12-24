@@ -31,6 +31,8 @@ export interface Env {
   GITHUB_TOKEN?: string;
   AURORA_EMAIL?: string;
   AURORA_AAS_TOKEN?: string;
+  VIRUSTOTAL_API_KEY?: string;
+  ABUSECH_AUTH_KEY?: string;
 }
 
 type DirectDpcCommandType =
@@ -50,7 +52,9 @@ type DirectDpcCommandType =
   | 'RUN_SCRIPT'
   | 'UPDATE_AGENT'
   | 'REQUEST_REMOTE_SUPPORT'
-  | 'STOP_REMOTE_SUPPORT';
+  | 'START_REMOTE_CONTROL'
+  | 'STOP_REMOTE_SUPPORT'
+  | 'SCAN_ANTIVIRUS';
 
 interface DirectDpcPolicy {
   ownerId: string;
@@ -181,6 +185,10 @@ interface DirectDpcPolicy {
   longSupportMessage: string;
   agentUpdateUrl: string;
   agentUpdateVersionCode: number;
+  remoteControlMode: 'request' | 'enforced';
+  avScanEnabled: boolean;
+  avAutoSuspendMalicious: boolean;
+  avScanIntervalHours: number;
 }
 
 interface DirectDpcScriptAction {
@@ -245,6 +253,8 @@ interface MdmCheckinRecord {
   lastCheckInIso: string;
   agentVersionCode?: number | null;
   lastUpdateStatus?: string;
+  accessibilityEnabled?: boolean;
+  remoteSessionActive?: boolean;
 }
 
 interface StoredApkInfo {
@@ -280,7 +290,9 @@ const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
   'RUN_SCRIPT',
   'UPDATE_AGENT',
   'REQUEST_REMOTE_SUPPORT',
+  'START_REMOTE_CONTROL',
   'STOP_REMOTE_SUPPORT',
+  'SCAN_ANTIVIRUS',
 ]);
 
 const ALLOWED_DPM_SCRIPT_ACTIONS = new Set<string>([
@@ -802,6 +814,10 @@ function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     longSupportMessage: '',
     agentUpdateUrl: '',
     agentUpdateVersionCode: 0,
+    remoteControlMode: 'request',
+    avScanEnabled: true,
+    avAutoSuspendMalicious: false,
+    avScanIntervalHours: 6,
   };
 }
 
@@ -924,6 +940,10 @@ function sanitizePolicy(ownerId: string, input: Record<string, unknown>): Direct
     longSupportMessage: sanitizeText(input.longSupportMessage, 1000),
     agentUpdateUrl: sanitizeHttpsUrl(input.agentUpdateUrl),
     agentUpdateVersionCode: clampInt(input.agentUpdateVersionCode, 0, 2000000000, 0),
+    remoteControlMode: input.remoteControlMode === 'enforced' ? 'enforced' : 'request',
+    avScanEnabled: input.avScanEnabled !== false,
+    avAutoSuspendMalicious: Boolean(input.avAutoSuspendMalicious),
+    avScanIntervalHours: clampInt(input.avScanIntervalHours, 1, 168, 6),
   };
 }
 
@@ -1102,6 +1122,8 @@ const kAppLogoOwner = (ownerId: string) => `dpc:applogo:owner:${ownerId}`;
 const kAppLogoFile = (publicId: string) => `dpc:applogo:file:${publicId}`;
 const kRemoteFrame = (ownerId: string, deviceId: string) => `dpc:remote:frame:${ownerId}:${deviceId}`;
 const kRemoteActions = (ownerId: string, deviceId: string) => `dpc:remote:actions:${ownerId}:${deviceId}`;
+const kAvReports = (ownerId: string) => `dpc:av:reports:${ownerId}`;
+const kAvHashCache = (sha256: string) => `dpc:av:hash:${sha256}`;
 
 function detectImageMimeType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
   if (bytes.length < 12) return null;
@@ -1184,6 +1206,8 @@ async function recordCheckin(
     lastCheckInIso: new Date().toISOString(),
     ...(agentVersionCode !== null ? { agentVersionCode } : {}),
     ...(lastUpdateStatus ? { lastUpdateStatus } : {}),
+    ...(typeof body.accessibilityEnabled === 'boolean' ? { accessibilityEnabled: body.accessibilityEnabled } : {}),
+    ...(typeof body.remoteSessionActive === 'boolean' ? { remoteSessionActive: body.remoteSessionActive } : {}),
   };
 
   const map = await kvReadJson<Record<string, MdmCheckinRecord>>(kv, kDevices(ownerId), {});
@@ -1538,6 +1562,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         width: clampInt(body.width, 100, 1920, 540),
         height: clampInt(body.height, 100, 2400, 960),
         accessibilityEnabled: Boolean(body.accessibilityEnabled),
+        captureSource:
+          (body as Record<string, unknown>).captureSource === 'enforced_accessibility'
+            ? 'enforced_accessibility'
+            : 'media_projection',
         updatedAtMs: Date.now(),
         updatedAtIso: new Date().toISOString(),
       };
@@ -1636,6 +1664,294 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         policy,
         scripts: scripts.slice().reverse(),
         pendingCommands,
+      });
+    }
+
+    // ---- Silent Background Antivirus API (VirusTotal v3 / MalwareBazaar / Heuristic) ----
+    const getAvStatusObj = () => {
+      const vt = Boolean(env.VIRUSTOTAL_API_KEY?.trim());
+      const mb = Boolean(env.ABUSECH_AUTH_KEY?.trim());
+      return {
+        virusTotalConfigured: vt,
+        malwareBazaarConfigured: mb,
+        activeProvider: (vt ? 'virustotal' : mb ? 'malwarebazaar' : 'local_heuristic') as
+          | 'virustotal'
+          | 'malwarebazaar'
+          | 'local_heuristic',
+      };
+    };
+
+    if (path === '/api/mdm/dpc/av/status' && method === 'GET') {
+      await requireFirebaseUser(request, env);
+      return jsonResponse(getAvStatusObj());
+    }
+
+    if (path === '/api/mdm/dpc/av/reports' && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const map = await kvReadJson<Record<string, Record<string, unknown>>>(kv, kAvReports(uid), {});
+      const reports = Object.values(map).sort((a, b) =>
+        String(b.lastScanAtIso || '').localeCompare(String(a.lastScanAtIso || ''))
+      );
+      return jsonResponse({ reports, providerStatus: getAvStatusObj() });
+    }
+
+    const avDeleteMatch = path.match(/^\/api\/mdm\/dpc\/av\/reports\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (avDeleteMatch && method === 'DELETE') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const map = await kvReadJson<Record<string, Record<string, unknown>>>(kv, kAvReports(uid), {});
+      const existed = Boolean(map[avDeleteMatch[1]]);
+      if (existed) {
+        delete map[avDeleteMatch[1]];
+        await kv.put(kAvReports(uid), JSON.stringify(map));
+      }
+      return jsonResponse({ ok: existed });
+    }
+
+    if (path === '/api/mdm/dpc/av/scan' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const cleanDevice = safeText(body.deviceId, '', 96).replace(/[^a-zA-Z0-9._:-]/g, '');
+      if (!cleanDevice || cleanDevice.length < 3) {
+        return jsonResponse({ error: 'Valid deviceId is required.' }, 400);
+      }
+      const deviceName = sanitizeText(body.deviceName, 80) || cleanDevice;
+      const fullScan = Boolean(body.fullScan);
+      const appsRaw = Array.isArray(body.apps) ? body.apps.slice(0, 80) : [];
+      const now = new Date().toISOString();
+      const status = getAvStatusObj();
+      const trustedInstallers = new Set([
+        'com.android.vending',
+        'com.google.android.feedback',
+        'com.samsung.android.app.spage',
+        'com.sec.android.app.samsungapps',
+        'com.amazon.venezia',
+        'com.pwxglobal.mdmagent',
+      ]);
+
+      const evalHeuristic = (
+        installerPackage: string,
+        riskyPermissions: string[],
+        source: 'virustotal' | 'malwarebazaar' | 'local_heuristic',
+        baseNote: string
+      ) => {
+        const isSideloaded = !installerPackage || !trustedInstallers.has(installerPackage);
+        const permSet = new Set(riskyPermissions);
+        const hasAcc = permSet.has('BIND_ACCESSIBILITY_SERVICE');
+        const hasSms = permSet.has('READ_SMS') || permSet.has('RECEIVE_SMS') || permSet.has('SEND_SMS');
+        const hasDrop = permSet.has('REQUEST_INSTALL_PACKAGES');
+        const hasOverlay = permSet.has('SYSTEM_ALERT_WINDOW');
+        if (isSideloaded && hasAcc && (hasSms || hasDrop || hasOverlay)) {
+          return {
+            verdict: 'suspicious' as const,
+            source,
+            maliciousCount: 0,
+            suspiciousCount: 1,
+            totalEngines: 1,
+            detail: `Sideloaded app combines Accessibility with ${riskyPermissions.join(', ')}. ${baseNote}`,
+            reportUrl: '',
+          };
+        }
+        if (isSideloaded && riskyPermissions.length >= 4) {
+          return {
+            verdict: 'suspicious' as const,
+            source,
+            maliciousCount: 0,
+            suspiciousCount: 1,
+            totalEngines: 1,
+            detail: `Sideloaded app requests ${riskyPermissions.length} high-risk permissions. ${baseNote}`,
+            reportUrl: '',
+          };
+        }
+        return {
+          verdict: 'clean' as const,
+          source,
+          maliciousCount: 0,
+          suspiciousCount: 0,
+          totalEngines: 1,
+          detail: baseNote,
+          reportUrl: '',
+        };
+      };
+
+      const [policy, reportsMap] = await Promise.all([
+        getPolicy(kv, ownerId),
+        kvReadJson<Record<string, Record<string, unknown>>>(kv, kAvReports(ownerId), {}),
+      ]);
+      const findingsMap = new Map<string, Record<string, unknown>>();
+      const prevFindings = reportsMap[cleanDevice]?.findings;
+      if (!fullScan && Array.isArray(prevFindings)) {
+        for (const f of prevFindings as Array<Record<string, unknown>>) {
+          if (f && typeof f.packageName === 'string') findingsMap.set(f.packageName, f);
+        }
+      }
+
+      const vtKey = env.VIRUSTOTAL_API_KEY?.trim() || '';
+      const mbKey = env.ABUSECH_AUTH_KEY?.trim() || '';
+      let externalLookups = 0;
+
+      for (const item of appsRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const obj = item as Record<string, unknown>;
+        const packageName = sanitizePackageName(obj.packageName);
+        const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
+        if (!packageName || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+
+        const appName = sanitizeText(obj.appName, 80) || packageName;
+        const versionName = sanitizeText(obj.versionName, 40);
+        const versionCode = clampInt(obj.versionCode, 0, 2000000000, 0);
+        const installerPackage = sanitizePackageName(obj.installerPackage);
+        const sizeBytes = clampInt(obj.sizeBytes, 0, 200 * 1024 * 1024, 0);
+        const riskyPermissions = Array.isArray(obj.riskyPermissions)
+          ? obj.riskyPermissions.map((p) => sanitizeText(p, 64)).filter(Boolean).slice(0, 20)
+          : [];
+
+        let intel: {
+          verdict: 'clean' | 'suspicious' | 'malicious' | 'unknown';
+          source: 'virustotal' | 'malwarebazaar' | 'local_heuristic';
+          maliciousCount: number;
+          suspiciousCount: number;
+          totalEngines: number;
+          detail: string;
+          reportUrl: string;
+        } | null = null;
+
+        if (vtKey || mbKey) {
+          const cached = await kvReadJson<typeof intel>(kv, kAvHashCache(sha256), null);
+          if (cached) {
+            intel = cached;
+          } else if (externalLookups < 10) {
+            externalLookups += 1;
+            if (vtKey) {
+              try {
+                const vtRes = await fetch(`https://www.virustotal.com/api/v3/files/${sha256}`, {
+                  headers: { 'x-apikey': vtKey, Accept: 'application/json' },
+                });
+                if (vtRes.ok) {
+                  const vtJson = (await vtRes.json()) as {
+                    data?: { attributes?: { last_analysis_stats?: Record<string, number> } };
+                  };
+                  const stats = vtJson.data?.attributes?.last_analysis_stats || {};
+                  const mal = Number(stats.malicious || 0);
+                  const sus = Number(stats.suspicious || 0);
+                  const total = mal + sus + Number(stats.harmless || 0) + Number(stats.undetected || 0);
+                  intel = {
+                    verdict: mal >= 2 ? 'malicious' : mal >= 1 || sus >= 2 ? 'suspicious' : 'clean',
+                    source: 'virustotal',
+                    maliciousCount: mal,
+                    suspiciousCount: sus,
+                    totalEngines: total,
+                    detail: total > 0 ? `VirusTotal: ${mal}/${total} malicious, ${sus} suspicious.` : 'VirusTotal: no engine detections.',
+                    reportUrl: `https://www.virustotal.com/gui/file/${sha256}`,
+                  };
+                  await kv.put(kAvHashCache(sha256), JSON.stringify(intel), { expirationTtl: 86400 });
+                } else if (vtRes.status === 404) {
+                  intel = {
+                    ...evalHeuristic(installerPackage, riskyPermissions, 'virustotal', 'Hash not yet indexed on VirusTotal.'),
+                    reportUrl: `https://www.virustotal.com/gui/file/${sha256}`,
+                  };
+                }
+              } catch {
+                // Fall through
+              }
+            }
+            if (!intel && mbKey) {
+              try {
+                const form = new URLSearchParams({ query: 'get_info', hash: sha256 });
+                const mbRes = await fetch('https://mb-api.abuse.ch/api/v1/', {
+                  method: 'POST',
+                  headers: { 'Auth-Key': mbKey, 'Content-Type': 'application/x-www-form-urlencoded' },
+                  body: form.toString(),
+                });
+                if (mbRes.ok) {
+                  const mbJson = (await mbRes.json()) as {
+                    query_status?: string;
+                    data?: Array<{ signature?: string | null }>;
+                  };
+                  if (mbJson.query_status === 'ok' && Array.isArray(mbJson.data) && mbJson.data.length > 0) {
+                    const sig = sanitizeText(mbJson.data[0]?.signature || 'Known Malware', 80);
+                    intel = {
+                      verdict: 'malicious',
+                      source: 'malwarebazaar',
+                      maliciousCount: 1,
+                      suspiciousCount: 0,
+                      totalEngines: 1,
+                      detail: `MalwareBazaar match: ${sig}`,
+                      reportUrl: `https://bazaar.abuse.ch/sample/${sha256}/`,
+                    };
+                    await kv.put(kAvHashCache(sha256), JSON.stringify(intel), { expirationTtl: 86400 });
+                  } else if (mbJson.query_status === 'hash_not_found') {
+                    intel = evalHeuristic(installerPackage, riskyPermissions, 'malwarebazaar', 'Not listed in MalwareBazaar.');
+                    await kv.put(kAvHashCache(sha256), JSON.stringify(intel), { expirationTtl: 21600 });
+                  }
+                }
+              } catch {
+                // Fall through
+              }
+            }
+          }
+        }
+
+        if (!intel) {
+          intel = evalHeuristic(
+            installerPackage,
+            riskyPermissions,
+            'local_heuristic',
+            vtKey || mbKey
+              ? 'Queued for external hash check on next cycle.'
+              : 'Heuristic check (configure VIRUSTOTAL_API_KEY secret for full engine lookup).'
+          );
+        }
+
+        findingsMap.set(packageName, {
+          packageName,
+          appName,
+          versionName,
+          versionCode,
+          sha256,
+          installerPackage,
+          sizeBytes,
+          riskyPermissions,
+          ...intel,
+          scannedAtIso: now,
+        });
+      }
+
+      const rank = (v: unknown) => (v === 'malicious' ? 0 : v === 'suspicious' ? 1 : v === 'unknown' ? 2 : 3);
+      const findings = Array.from(findingsMap.values())
+        .sort((a, b) => rank(a.verdict) - rank(b.verdict) || String(a.appName || '').localeCompare(String(b.appName || '')))
+        .slice(0, 120);
+      const maliciousPackages = findings
+        .filter((f) => f.verdict === 'malicious')
+        .map((f) => String(f.packageName));
+      const suspiciousCount = findings.filter((f) => f.verdict === 'suspicious').length;
+
+      reportsMap[cleanDevice] = {
+        ownerId,
+        deviceId: cleanDevice,
+        deviceName,
+        lastScanAtIso: now,
+        provider: status.activeProvider,
+        scannedCount: findings.length,
+        maliciousCount: maliciousPackages.length,
+        suspiciousCount,
+        cleanCount: findings.filter((f) => f.verdict === 'clean').length,
+        findings,
+      };
+      await kv.put(kAvReports(ownerId), JSON.stringify(reportsMap));
+
+      return jsonResponse({
+        ok: true,
+        provider: status.activeProvider,
+        scannedCount: findings.length,
+        threatsCount: maliciousPackages.length + suspiciousCount,
+        maliciousPackages,
+        autoSuspend: policy.avAutoSuspendMalicious,
       });
     }
 

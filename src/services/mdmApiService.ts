@@ -975,6 +975,8 @@ export interface MdmCheckinRecord {
   lastCheckInIso: string;
   agentVersionCode?: number | null;
   lastUpdateStatus?: string;
+  accessibilityEnabled?: boolean;
+  remoteSessionActive?: boolean;
 }
 
 const DPC_API_BASE_URL_STORAGE_KEY = 'pwx_dpc_api_base_url';
@@ -1152,7 +1154,9 @@ export type DirectDpcCommandType =
   | 'RUN_SCRIPT'
   | 'UPDATE_AGENT'
   | 'REQUEST_REMOTE_SUPPORT'
-  | 'STOP_REMOTE_SUPPORT';
+  | 'START_REMOTE_CONTROL'
+  | 'STOP_REMOTE_SUPPORT'
+  | 'SCAN_ANTIVIRUS';
 
 export interface DirectDpcPolicy {
   ownerId: string;
@@ -1283,6 +1287,10 @@ export interface DirectDpcPolicy {
   longSupportMessage: string;
   agentUpdateUrl: string;
   agentUpdateVersionCode: number;
+  remoteControlMode: 'request' | 'enforced';
+  avScanEnabled: boolean;
+  avAutoSuspendMalicious: boolean;
+  avScanIntervalHours: number;
 }
 
 export interface DirectDpcScriptAction {
@@ -2033,6 +2041,7 @@ export interface DpcRemoteFrame {
   width: number;
   height: number;
   accessibilityEnabled: boolean;
+  captureSource?: 'media_projection' | 'enforced_accessibility';
   updatedAtMs: number;
   updatedAtIso: string;
 }
@@ -2068,6 +2077,67 @@ export async function sendDpcRemoteInput(
   await parseApiJson<Record<string, unknown>>(res, 'Unable to send remote input action');
 }
 
+export type AvVerdict = 'clean' | 'suspicious' | 'malicious' | 'unknown';
+export type AvProviderSource = 'virustotal' | 'malwarebazaar' | 'local_heuristic';
 
+export interface AvProviderStatus {
+  virusTotalConfigured: boolean;
+  malwareBazaarConfigured: boolean;
+  activeProvider: AvProviderSource;
+}
 
+export interface AvAppFinding {
+  packageName: string;
+  appName: string;
+  versionName: string;
+  versionCode: number;
+  sha256: string;
+  installerPackage: string;
+  sizeBytes: number;
+  riskyPermissions: string[];
+  verdict: AvVerdict;
+  source: AvProviderSource;
+  maliciousCount: number;
+  suspiciousCount: number;
+  totalEngines: number;
+  detail: string;
+  reportUrl: string;
+  scannedAtIso: string;
+}
 
+export interface AvDeviceReport {
+  ownerId: string;
+  deviceId: string;
+  deviceName: string;
+  lastScanAtIso: string;
+  provider: AvProviderSource;
+  scannedCount: number;
+  maliciousCount: number;
+  suspiciousCount: number;
+  cleanCount: number;
+  findings: AvAppFinding[];
+}
+
+export async function fetchDpcAvReports(firebaseIdToken: string): Promise<{
+  reports: AvDeviceReport[];
+  providerStatus: AvProviderStatus;
+}> {
+  const res = await fetchDpcApi('/api/mdm/dpc/av/reports', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  return parseApiJson<{
+    reports: AvDeviceReport[];
+    providerStatus: AvProviderStatus;
+  }>(res, 'Unable to load antivirus scan reports');
+}
+
+export async function deleteDpcAvReport(
+  firebaseIdToken: string,
+  deviceId: string
+): Promise<void> {
+  const res = await fetchDpcApi(`/api/mdm/dpc/av/reports/${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to clear antivirus report');
+}

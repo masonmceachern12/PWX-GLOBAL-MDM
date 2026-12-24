@@ -414,6 +414,19 @@ object PwxPolicyEnforcer {
             }
         }
 
+        // Remote Control Mode: "request" (user-approved invite) or "enforced" (admin-managed unattended session via Accessibility API 30+)
+        val remoteMode = if (policy.optString("remoteControlMode", "request") == "enforced") "enforced" else "request"
+        PwxConfig.setRemoteControlMode(context, remoteMode)
+        if (remoteMode == "enforced") {
+            try {
+                dpm.setPermittedAccessibilityServices(admin, listOf(context.packageName))
+            } catch (_: Exception) {}
+        } else {
+            try {
+                dpm.setPermittedAccessibilityServices(admin, null)
+            } catch (_: Exception) {}
+        }
+
         // Silent OTA Agent Self-Update (skipped when an explicit UPDATE_AGENT command is queued in the same sync)
         if (!skipAutoOta) {
             val updateUrl = policy.optString("agentUpdateUrl", "").trim()
@@ -793,8 +806,50 @@ object PwxPolicyEnforcer {
             "REQUEST_REMOTE_SUPPORT" -> {
                 PwxRemoteService.showInviteNotification(context)
             }
+            "START_REMOTE_CONTROL" -> {
+                val started = PwxRemoteAccessibilityService.startEnforcedSession()
+                val steps = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("index", 0)
+                        put("action", "startEnforcedRemoteControl")
+                        put("status", if (started) "ok" else "error")
+                        put(
+                            "message",
+                            if (started) {
+                                "Managed remote session started (Android 11+ Accessibility capture with visible indicator)."
+                            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                                "Unattended capture requires Android 11+ (API 30+). Sent user invite notification instead."
+                            } else {
+                                "Accessibility service not enabled yet. Enable once in Settings or via ADB provisioning. Sent user invite notification as fallback."
+                            }
+                        )
+                    })
+                }
+                if (!started) {
+                    PwxRemoteService.showInviteNotification(context)
+                }
+                return JSONObject().apply {
+                    put("scriptId", "remote_enforced")
+                    put("scriptName", "Enforced Remote Control")
+                    put("ok", started)
+                    put("steps", steps)
+                }
+            }
             "STOP_REMOTE_SUPPORT" -> {
                 PwxRemoteService.stop(context)
+                PwxRemoteAccessibilityService.stopEnforcedSession()
+            }
+            "SCAN_ANTIVIRUS" -> {
+                val serverUrl = PwxConfig.serverUrl(context)
+                val token = PwxConfig.checkinToken(context)
+                val autoSuspend = policy?.optBoolean("avAutoSuspendMalicious", false) ?: false
+                return PwxAntivirusScanner.scanAndReport(
+                    context = context,
+                    serverUrl = serverUrl,
+                    token = token,
+                    autoSuspendMalicious = autoSuspend,
+                    forceFullScan = true
+                )
             }
             "ENABLE_SYSTEM_APP" -> {
                 val pkg = payload?.optString("packageName", "")?.trim().orEmpty()

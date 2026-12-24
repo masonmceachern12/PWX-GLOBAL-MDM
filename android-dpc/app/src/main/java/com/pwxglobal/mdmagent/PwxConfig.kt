@@ -19,6 +19,9 @@ object PwxConfig {
     private const val KEY_LAST_UPDATE_STATUS = "last_update_status"
     private const val KEY_LAST_PLAY_STATUS = "last_play_status"
     private const val KEY_LAST_SCRIPTS = "last_script_versions"
+    private const val KEY_REMOTE_MODE = "remote_control_mode"
+    private const val KEY_LAST_AV_SCAN_MS = "last_av_scan_ms"
+    private const val KEY_AV_SCANNED_HASHES = "av_scanned_hashes"
 
     // Injected via QR PROVISIONING_ADMIN_EXTRAS_BUNDLE — never commit secrets to git
     const val DEFAULT_SERVER_URL = ""
@@ -144,4 +147,33 @@ object PwxConfig {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putStringSet(KEY_LAST_SCRIPTS, keys.toSet()).apply()
     }
+
+    fun remoteControlMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_REMOTE_MODE, "request") ?: "request"
+
+    fun setRemoteControlMode(context: Context, mode: String) {
+        val normalized = if (mode == "enforced") "enforced" else "request"
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_REMOTE_MODE, normalized).apply()
+    }
+
+    fun lastAvScanMs(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_AV_SCAN_MS, 0L)
+
+    fun setLastAvScanMs(context: Context, timestampMs: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_LAST_AV_SCAN_MS, timestampMs).apply()
+    }
+
+    fun avScannedHashes(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_AV_SCANNED_HASHES, emptySet())?.toSet() ?: emptySet()
+
+    fun setAvScannedHashes(context: Context, entries: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_AV_SCANNED_HASHES, entries.toSet()).apply()
+    }
 }
+

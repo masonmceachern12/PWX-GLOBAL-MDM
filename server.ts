@@ -46,9 +46,16 @@ import {
   popDirectDpcCommands,
   recordDirectDpcScriptLogs,
   resolveHostedDpcApkFile,
+  deleteAvReport,
+  enqueueRemoteAction,
+  getActiveRemoteFrame,
+  getAvProviderStatus,
+  listAvReports,
+  processAvScanSubmission,
   saveDirectDpcPolicy,
   saveDirectDpcScript,
   saveHostedDpcApk,
+  storeRemoteFrameAndPopActions,
   verifyDpcApkUploadToken,
   type DirectDpcCommandType,
 } from './server/directDpc.ts';
@@ -123,6 +130,7 @@ function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(['/api/mdm/dpc/remote/frame', '/api/mdm/dpc/av/scan'], express.json({ limit: '512kb' }));
   app.use(express.json({ limit: '64kb' }));
 
   const allowedMdmOrigins = new Set<string>(
@@ -1210,6 +1218,150 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Invalid DPC sync payload.',
+      });
+    }
+  });
+
+  // ---- Remote Support / Enforced Remote Control Relay ----
+  app.post('/api/mdm/dpc/remote/frame', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const actions = storeRemoteFrameAndPopActions(ownerId, (req.body || {}) as Record<string, unknown>);
+      res.json({ ok: true, actions });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid remote frame payload.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/dpc/remote/frame/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const deviceId = String(req.params.deviceId || '').trim();
+      const frame = getActiveRemoteFrame(uid, deviceId);
+      if (!frame) {
+        res.json({ active: false, frame: null });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ active: true, frame });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load remote frame.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/remote/input/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const deviceId = String(req.params.deviceId || '').trim();
+      const queued = enqueueRemoteAction(uid, deviceId, (req.body || {}) as Record<string, unknown>);
+      res.json({ ok: true, queued });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to send remote action.';
+      res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  // ---- Silent Background Antivirus API (VirusTotal v3 / MalwareBazaar / Heuristic) ----
+  app.post('/api/mdm/dpc/av/scan', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const policy = getDirectDpcPolicy(ownerId);
+      const result = await processAvScanSubmission(ownerId, (req.body || {}) as Record<string, unknown>);
+      res.json({
+        ok: true,
+        provider: result.provider,
+        scannedCount: result.report.scannedCount,
+        threatsCount: result.report.maliciousCount + result.report.suspiciousCount,
+        maliciousPackages: result.maliciousPackages,
+        autoSuspend: policy.avAutoSuspendMalicious,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid antivirus scan payload.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/dpc/av/status', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json(getAvProviderStatus());
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load antivirus provider status.',
+      });
+    }
+  });
+
+  app.get('/api/mdm/dpc/av/reports', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({
+        reports: listAvReports(uid),
+        providerStatus: getAvProviderStatus(),
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load antivirus reports.',
+      });
+    }
+  });
+
+  app.delete('/api/mdm/dpc/av/reports/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const deleted = deleteAvReport(uid, String(req.params.deviceId || ''));
+      res.json({ ok: deleted });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to delete antivirus report.',
       });
     }
   });

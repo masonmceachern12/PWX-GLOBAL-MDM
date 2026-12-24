@@ -307,12 +307,18 @@ class MainActivity : AppCompatActivity() {
         auroraValue?.text = PwxConfig.lastPlayStatus(this).ifBlank { "No Aurora installs yet" }
         syncValue?.text = PwxConfig.lastSync(this)
 
-        val active = PwxRemoteService.isSessionActive
+        val active = PwxRemoteAccessibilityService.isAnySessionActive()
+        val enforcedActive = PwxRemoteAccessibilityService.isEnforcedSessionActive
+        val remoteMode = PwxConfig.remoteControlMode(this)
         remoteStatusBadge?.apply {
             if (active) {
-                text = "Sharing Live"
+                text = if (enforcedActive) "Managed Live" else "Sharing Live"
                 setTextColor(COLOR_GREEN_800)
                 background = roundedBg(COLOR_GREEN_100, dp(6).toFloat(), COLOR_GREEN_200, dp(1))
+            } else if (remoteMode == "enforced") {
+                text = "Enforced Mode"
+                setTextColor(COLOR_GREEN_800)
+                background = roundedBg(COLOR_GREEN_50, dp(6).toFloat(), COLOR_GREEN_200, dp(1))
             } else {
                 text = "Idle"
                 setTextColor(COLOR_SLATE_600)
@@ -320,11 +326,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         remoteShareBtn?.apply {
-            if (active) {
+            if (enforcedActive) {
+                text = "Managed Session Active"
+                isEnabled = false
+                styleButton(this, ButtonKind.SECONDARY_ACTIVE)
+            } else if (PwxRemoteService.isSessionActive) {
                 text = "Stop Screen Sharing"
+                isEnabled = true
                 styleButton(this, ButtonKind.DANGER)
             } else {
                 text = "Start Screen Sharing"
+                isEnabled = true
                 styleButton(this, ButtonKind.PRIMARY)
             }
         }

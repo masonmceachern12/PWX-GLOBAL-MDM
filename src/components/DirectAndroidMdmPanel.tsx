@@ -21,6 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   clearAuroraDispenserConfig,
   deleteDpcAppLogo,
+  deleteDpcAvReport,
   deleteDpcWallpaper,
   deleteHostedDpcApk,
   enqueueDirectDpcCommand,
@@ -29,6 +30,7 @@ import {
   fetchDirectDpcPolicy,
   fetchDirectDpcScripts,
   fetchDpcApkUploadToken,
+  fetchDpcAvReports,
   fetchGithubDpcBuildStatus,
   fetchHostedDpcApk,
   fetchMdmCheckinDevices,
@@ -43,6 +45,8 @@ import {
   uploadDpcWallpaper,
   uploadHostedDpcApk,
   type AuroraDispenserStatus,
+  type AvDeviceReport,
+  type AvProviderStatus,
   type DirectDpcCommand,
   type DirectDpcCommandType,
   type DirectDpcPolicy,
@@ -172,6 +176,10 @@ const DEFAULT_POLICY: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'> = {
   longSupportMessage: '',
   agentUpdateUrl: '',
   agentUpdateVersionCode: 0,
+  remoteControlMode: 'request',
+  avScanEnabled: true,
+  avAutoSuspendMalicious: false,
+  avScanIntervalHours: 6,
 };
 
 function safeHttpsPreview(raw: string): string {
@@ -338,6 +346,12 @@ export function DirectAndroidMdmPanel({
   const [enforcingWallpaper, setEnforcingWallpaper] = useState(false);
   const [uploadingAppLogo, setUploadingAppLogo] = useState(false);
   const [remoteDevice, setRemoteDevice] = useState<MdmCheckinRecord | null>(null);
+  const [avReports, setAvReports] = useState<AvDeviceReport[]>([]);
+  const [avProviderStatus, setAvProviderStatus] = useState<AvProviderStatus>({
+    virusTotalConfigured: false,
+    malwareBazaarConfigured: false,
+    activeProvider: 'local_heuristic',
+  });
 
   const getIdToken = useCallback(async () => {
     if (!user) throw new Error('Sign in required.');
@@ -352,7 +366,7 @@ export function DirectAndroidMdmPanel({
       const configuredBase = getDpcApiBaseUrl();
       const browserOrigin =
         configuredBase || (typeof window !== 'undefined' ? window.location.origin : undefined);
-      const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo, auroraInfo] = await Promise.all([
+      const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo, auroraInfo, avRes] = await Promise.all([
         fetchMdmCheckinToken(idToken),
         fetchDirectDpcPolicy(idToken),
         fetchMdmCheckinDevices(idToken),
@@ -361,6 +375,7 @@ export function DirectAndroidMdmPanel({
         fetchHostedDpcApk(idToken, browserOrigin).catch(() => null),
         fetchDpcApkUploadToken(idToken, browserOrigin).catch(() => ({ token: '', serverUrl: '' })),
         fetchAuroraDispenserStatus(idToken).catch(() => null),
+        fetchDpcAvReports(idToken).catch(() => null),
       ]);
       setStaticHostMode(false);
       setSetupNotice('');
@@ -400,6 +415,10 @@ export function DirectAndroidMdmPanel({
       setScripts(scriptsRes.scripts);
       setScriptLogs(scriptsRes.logs);
       setAllowedActions(scriptsRes.allowedActions);
+      if (avRes) {
+        setAvReports(avRes.reports);
+        setAvProviderStatus(avRes.providerStatus);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to load Direct Android MDM.';
       if (isStaticHostError(err) || msg.includes('MDM_KV')) {
@@ -2055,6 +2074,82 @@ export function DirectAndroidMdmPanel({
               </div>
             </div>
 
+            <div className="border-t border-slate-200 pt-4 space-y-4">
+              <div>
+                <h4 className="text-xs font-bold text-slate-900">
+                  Remote Control Mode &amp; Silent Background Antivirus
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Choose whether remote sessions prompt the user or start unattended on Android 11+
+                  devices with Accessibility enabled during provisioning. Background antivirus scans
+                  check APK SHA-256 hashes silently with zero popups or indicators on the device and
+                  report results only in this console.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Remote Control Mode
+                  </label>
+                  <select
+                    value={policy.remoteControlMode}
+                    onChange={(e) =>
+                      setPolicy((p) => ({
+                        ...p,
+                        remoteControlMode: e.target.value === 'enforced' ? 'enforced' : 'request',
+                      }))
+                    }
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="request">Request Mode (Prompt user to share screen)</option>
+                    <option value="enforced">Enforced Mode (Admin-initiated unattended, API 30+)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Background AV Scan Interval (hours)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={policy.avScanIntervalHours}
+                    onChange={(e) =>
+                      setPolicy((p) => ({
+                        ...p,
+                        avScanIntervalHours: Math.max(1, Math.min(168, Number(e.target.value) || 6)),
+                      }))
+                    }
+                    className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-6">
+                <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={policy.avScanEnabled}
+                    onChange={(e) =>
+                      setPolicy((p) => ({ ...p, avScanEnabled: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-green-800 focus:ring-green-700"
+                  />
+                  <span>Enable silent background APK antivirus scanning</span>
+                </label>
+                <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={policy.avAutoSuspendMalicious}
+                    onChange={(e) =>
+                      setPolicy((p) => ({ ...p, avAutoSuspendMalicious: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-green-800 focus:ring-green-700"
+                  />
+                  <span>Automatically suspend confirmed malicious apps</span>
+                </label>
+              </div>
+            </div>
+
             <div className="pt-2">
               <button
                 type="submit"
@@ -2548,6 +2643,18 @@ export function DirectAndroidMdmPanel({
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{dev.deviceName}</div>
                         <div className="font-mono text-slate-500">{dev.deviceId}</div>
+                        {typeof dev.accessibilityEnabled === 'boolean' && (
+                          <div className="text-[10px] font-medium mt-0.5 text-slate-500">
+                            Remote Access:{' '}
+                            <span
+                              className={
+                                dev.accessibilityEnabled ? 'text-green-800 font-semibold' : 'text-slate-500'
+                              }
+                            >
+                              {dev.accessibilityEnabled ? 'Unattended Ready' : 'Prompt Only'}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-700">{dev.osVersion}</td>
                       <td className="py-3 px-4">
@@ -2579,6 +2686,7 @@ export function DirectAndroidMdmPanel({
                               ['SET_WALLPAPER', 'Wallpaper'],
                               ['REFRESH_POLICY', 'Sync'],
                               ['UPDATE_AGENT', 'Update'],
+                              ['SCAN_ANTIVIRUS', 'Scan AV'],
                               ['BUGREPORT', 'Bugreport'],
                               ['REBOOT', 'Reboot'],
                             ] as Array<[DirectDpcCommandType, string]>
@@ -2619,9 +2727,147 @@ export function DirectAndroidMdmPanel({
           )}
         </section>
       )}
+      {subTab === 'devices' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Background Antivirus &amp; Threat Scan Reports ({avReports.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Engine:{' '}
+                <span className="font-semibold text-slate-700">
+                  {avProviderStatus.activeProvider === 'virustotal'
+                    ? 'VirusTotal API v3'
+                    : avProviderStatus.activeProvider === 'malwarebazaar'
+                      ? 'MalwareBazaar (abuse.ch)'
+                      : 'Local Heuristic (add VIRUSTOTAL_API_KEY secret on server for full multi-engine lookup)'}
+                </span>{' '}
+                · Silent scans report only here with no notifications on Android devices.
+              </p>
+            </div>
+          </div>
+          {avReports.length === 0 ? (
+            <div className="py-10 px-6 text-center text-xs text-slate-500">
+              No background scan reports received yet. Click <strong>Scan AV</strong> on any device above or wait for the scheduled silent check-in.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200">
+              {avReports.map((rep) => {
+                const flagged = rep.findings.filter(
+                  (f) => f.verdict === 'malicious' || f.verdict === 'suspicious'
+                );
+                return (
+                  <div key={rep.deviceId} className="p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900">{rep.deviceName}</div>
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {rep.deviceId} · Last scan {formatIsoDate(rep.lastScanAtIso)} ·{' '}
+                          {rep.scannedCount} app(s) checked
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded border font-semibold tabular-nums ${
+                            rep.maliciousCount > 0
+                              ? 'bg-red-50 text-red-800 border-red-200'
+                              : rep.suspiciousCount > 0
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-green-50 text-green-800 border-green-200'
+                          }`}
+                        >
+                          {rep.maliciousCount > 0
+                            ? `${rep.maliciousCount} malicious`
+                            : rep.suspiciousCount > 0
+                              ? `${rep.suspiciousCount} suspicious`
+                              : 'Clean'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const token = await getIdToken();
+                              await deleteDpcAvReport(token, rep.deviceId);
+                              setAvReports((prev) => prev.filter((r) => r.deviceId !== rep.deviceId));
+                            } catch (err) {
+                              setFeedback({
+                                type: 'err',
+                                text: err instanceof Error ? err.message : 'Unable to clear report.',
+                              });
+                            }
+                          }}
+                          className="px-2 py-1 font-semibold text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-50"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    {flagged.length > 0 && (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                              <th className="py-2 px-3">App / Package</th>
+                              <th className="py-2 px-3">Verdict</th>
+                              <th className="py-2 px-3">Details</th>
+                              <th className="py-2 px-3 text-right">Lookup</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {flagged.map((f) => {
+                              const safeUrl = safeHttpsPreview(f.reportUrl);
+                              return (
+                                <tr key={f.packageName}>
+                                  <td className="py-2 px-3">
+                                    <div className="font-semibold text-slate-900">{f.appName}</div>
+                                    <div className="font-mono text-slate-500">{f.packageName}</div>
+                                  </td>
+                                  <td className="py-2 px-3 font-semibold uppercase">
+                                    <span
+                                      className={
+                                        f.verdict === 'malicious' ? 'text-red-800' : 'text-amber-800'
+                                      }
+                                    >
+                                      {f.verdict}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600">{f.detail}</td>
+                                  <td className="py-2 px-3 text-right">
+                                    {safeUrl ? (
+                                      <a
+                                        href={safeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-semibold text-green-800 hover:underline"
+                                      >
+                                        <span>Report</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    ) : (
+                                      <span className="font-mono text-slate-400">
+                                        {f.sha256.slice(0, 10)}…
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
       {remoteDevice && (
         <DirectAndroidRemoteModal
           device={remoteDevice}
+          remoteControlMode={policy.remoteControlMode}
           getIdToken={getIdToken}
           onClose={() => setRemoteDevice(null)}
         />

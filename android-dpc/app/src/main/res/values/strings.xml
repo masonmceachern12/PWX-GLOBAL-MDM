@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">PWX Global MDM</string>
-    <string name="remote_accessibility_desc">Allows authorized PWX Global IT admins to tap, swipe, and press Back/Home/Recents during an active Remote Support session that you start.</string>
+    <string name="remote_accessibility_desc">Allows authorized PWX Global IT admins to view the screen (Android 11+) and send tap, swipe, and Back/Home/Recents actions during user-approved or admin-enforced managed remote support sessions.</string>
 </resources>
+
