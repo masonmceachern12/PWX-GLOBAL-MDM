@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import com.aurora.gplayapi.DeviceManager
+import com.aurora.gplayapi.data.models.App
 import com.aurora.gplayapi.data.models.File
 import com.aurora.gplayapi.helpers.AppDetailsHelper
 import com.aurora.gplayapi.helpers.AuthHelper
@@ -21,9 +22,10 @@ import java.util.Properties
  * Installs apps via Aurora OSS gplayapi 3.4.2 using a user-configured HTTPS token dispenser
  * (never stores Google Workspace passwords or credentials inside the APK).
  *
- * Also supports hiding ONLY the Play Store launcher/UI (`com.android.vending`) via
- * DevicePolicyManager.setApplicationHidden while keeping Google Play Services
- * (`com.google.android.gms`) and Workspace apps (Gmail, Drive, Docs, Chrome, Meet) active.
+ * Patches the gplayapi device profile with the phone's real CPU ABIs, Android SDK level,
+ * and screen density so Google Play delivers compatible APK splits, and atomically installs
+ * required shared libraries (such as com.google.android.trichromelibrary for Chrome) via
+ * PackageInstaller multi-package sessions on Android 10+.
  */
 object PlayStoreInstaller {
     const val PLAY_STORE_PACKAGE = "com.android.vending"
@@ -34,6 +36,11 @@ object PlayStoreInstaller {
         val packageName: String,
         val ok: Boolean,
         val message: String
+    )
+
+    private data class PackageBundle(
+        val packageName: String,
+        val files: List<File>
     )
 
     fun setPlayStoreHidden(context: Context, hidden: Boolean): Boolean {
@@ -116,26 +123,43 @@ object PlayStoreInstaller {
                 if (app.versionCode <= 0) {
                     InstallResult(pkg, false, "App not found or unavailable in Play catalog: $pkg")
                 } else {
-                    val offerType = if (app.offerType > 0) app.offerType else 1
-                    val allFiles = purchaseHelper.purchase(
-                        packageName = app.packageName,
-                        versionCode = app.versionCode,
-                        offerType = offerType
-                    )
-                    val apkFiles = allFiles.filter {
-                        (it.type == File.FileType.BASE || it.type == File.FileType.SPLIT) &&
-                            it.url.startsWith("https://")
+                    val bundles = mutableListOf<PackageBundle>()
+
+                    // Resolve required shared static libraries (e.g. TrichromeLibrary for Chrome)
+                    val depLibs = app.dependencies.dependentLibraries
+                    for (dep in depLibs) {
+                        val depBundle = resolveAppBundle(appDetailsHelper, purchaseHelper, dep)
+                        if (depBundle != null) {
+                            bundles.add(depBundle)
+                        }
                     }
-                    if (apkFiles.isEmpty()) {
-                        InstallResult(pkg, false, "No downloadable APK/split files returned for $pkg (v${app.versionCode}).")
+
+                    val mainFiles = fetchApkFiles(purchaseHelper, app)
+                    if (mainFiles.isEmpty()) {
+                        InstallResult(
+                            pkg,
+                            false,
+                            "No downloadable APK/split files returned for $pkg (v${app.versionCode})."
+                        )
                     } else {
-                        PwxConfig.setLastPlayStatus(context, "Downloading $pkg (${apkFiles.size} APK part(s))...")
-                        commitSplitInstall(context, pkg, apkFiles)
-                        InstallResult(pkg, true, "Queued $pkg v${app.versionCode} (${apkFiles.size} APK file(s)) silently.")
+                        bundles.add(PackageBundle(pkg, mainFiles))
+                        val totalFiles = bundles.sumOf { it.files.size }
+                        val depLabel = if (bundles.size > 1) " + ${bundles.size - 1} lib(s)" else ""
+                        PwxConfig.setLastPlayStatus(
+                            context,
+                            "Downloading $pkg$depLabel ($totalFiles APK part(s))..."
+                        )
+                        commitBundles(context, pkg, bundles)
+                        InstallResult(
+                            pkg,
+                            true,
+                            "Queued $pkg v${app.versionCode}$depLabel ($totalFiles APK file(s), ABI ${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}) silently."
+                        )
                     }
                 }
             } catch (t: Throwable) {
-                InstallResult(pkg, false, "$pkg failed: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}")
+                val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
+                InstallResult(pkg, false, "$pkg failed: ${t.javaClass.simpleName}: $detail")
             }
         }
 
@@ -150,18 +174,66 @@ object PlayStoreInstaller {
         results
     }
 
+    private fun resolveAppBundle(
+        appDetailsHelper: AppDetailsHelper,
+        purchaseHelper: PurchaseHelper,
+        dep: App
+    ): PackageBundle? {
+        val depPkg = dep.packageName.trim()
+        if (depPkg.isEmpty()) return null
+        val target = if (dep.versionCode > 0) dep else appDetailsHelper.getAppByPackageName(depPkg)
+        if (target.versionCode <= 0) return null
+        val files = fetchApkFiles(purchaseHelper, target)
+        return if (files.isNotEmpty()) PackageBundle(target.packageName, files) else null
+    }
+
+    private fun fetchApkFiles(purchaseHelper: PurchaseHelper, app: App): List<File> {
+        val offerType = if (app.offerType > 0) app.offerType else 1
+        val allFiles = purchaseHelper.purchase(
+            packageName = app.packageName,
+            versionCode = app.versionCode,
+            offerType = offerType
+        )
+        return allFiles.filter {
+            (it.type == File.FileType.BASE || it.type == File.FileType.SPLIT) &&
+                it.url.startsWith("https://")
+        }
+    }
+
     private fun loadDeviceProperties(context: Context): Properties {
         val candidates = listOf("gplayapi_px_7a", "gplayapi_px_5a", "gplayapi_sm_s24u", "gplayapi_px_3a")
+        var loaded: Properties? = null
         for (rawName in candidates) {
             val resId = context.resources.getIdentifier(rawName, "raw", context.packageName)
             if (resId != 0) {
                 val props = Properties()
                 context.resources.openRawResource(resId).use { props.load(it) }
-                if (props.isNotEmpty()) return props
+                if (props.isNotEmpty()) {
+                    loaded = props
+                    break
+                }
             }
         }
-        return DeviceManager.loadProperties("px_7a.properties")
+        val props = loaded
+            ?: DeviceManager.loadProperties("px_7a.properties")
             ?: throw IllegalStateException("Could not load gplayapi_px_7a device properties from res/raw.")
+
+        // Override hardware/OS fields with this phone's real ABI, SDK, and display specs so
+        // Google Play serves splits compatible with this exact device instead of Pixel 7a defaults.
+        if (Build.SUPPORTED_ABIS.isNotEmpty()) {
+            props.setProperty("Platforms", Build.SUPPORTED_ABIS.joinToString(","))
+        }
+        props.setProperty("Build.VERSION.SDK_INT", Build.VERSION.SDK_INT.toString())
+        if (!Build.VERSION.RELEASE.isNullOrBlank()) {
+            props.setProperty("Build.VERSION.RELEASE", Build.VERSION.RELEASE)
+        }
+        runCatching {
+            val dm = context.resources.displayMetrics
+            if (dm.densityDpi > 0) props.setProperty("Screen.Density", dm.densityDpi.toString())
+            if (dm.widthPixels > 0) props.setProperty("Screen.Width", dm.widthPixels.toString())
+            if (dm.heightPixels > 0) props.setProperty("Screen.Height", dm.heightPixels.toString())
+        }
+        return props
     }
 
     private fun isSameOrigin(targetUrl: String, serverUrl: String): Boolean {
@@ -232,57 +304,117 @@ object PlayStoreInstaller {
         }
     }
 
-    private fun commitSplitInstall(
-        context: Context,
-        packageName: String,
-        files: List<File>
-    ) {
-        val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(packageName)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        var createdSessionId = installer.createSession(params)
-        try {
-            installer.openSession(createdSessionId).use { session ->
-                for ((index, file) in files.withIndex()) {
-                    val safeName = file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .ifBlank { "part_$index.apk" }
-                    val conn = openHttpsFollowingRedirects(file.url, readTimeoutMs = 90000)
-                    try {
-                        val code = conn.responseCode
-                        if (code !in 200..299) {
-                            throw IllegalStateException("HTTP $code downloading $safeName")
-                        }
-                        val sizeBytes = if (file.size > 0L) file.size else -1L
-                        conn.inputStream.use { input ->
-                            session.openWrite(safeName, 0, sizeBytes).use { out ->
-                                input.copyTo(out)
-                                session.fsync(out)
-                            }
-                        }
-                    } finally {
-                        runCatching { conn.disconnect() }
+    private fun writeBundleToSession(session: PackageInstaller.Session, files: List<File>) {
+        for ((index, file) in files.withIndex()) {
+            val safeName = file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "part_$index.apk" }
+            val conn = openHttpsFollowingRedirects(file.url, readTimeoutMs = 90000)
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code downloading $safeName")
+                }
+                val sizeBytes = if (file.size > 0L) file.size else -1L
+                conn.inputStream.use { input ->
+                    session.openWrite(safeName, 0, sizeBytes).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
                     }
                 }
-                val intent = Intent(context, PwxInstallStatusReceiver::class.java).apply {
-                    putExtra("pwx_target_package", packageName)
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+    }
+
+    private fun commitBundles(
+        context: Context,
+        primaryPackageName: String,
+        bundles: List<PackageBundle>
+    ) {
+        val installer = context.packageManager.packageInstaller
+        if (bundles.size > 1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val createdIds = mutableListOf<Int>()
+            var parentId = -1
+            try {
+                val parentParams = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                parentParams.setMultiPackage()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    parentParams.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
-                val pi = PendingIntent.getBroadcast(
-                    context,
-                    createdSessionId,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                )
-                session.commit(pi.intentSender)
-                createdSessionId = -1
+                parentId = installer.createSession(parentParams)
+                createdIds.add(parentId)
+
+                val childIds = mutableListOf<Int>()
+                for (bundle in bundles) {
+                    val childParams = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                    childParams.setAppPackageName(bundle.packageName)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        childParams.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    }
+                    val childId = installer.createSession(childParams)
+                    createdIds.add(childId)
+                    installer.openSession(childId).use { childSession ->
+                        writeBundleToSession(childSession, bundle.files)
+                    }
+                    childIds.add(childId)
+                }
+
+                installer.openSession(parentId).use { parentSession ->
+                    for (childId in childIds) {
+                        parentSession.addChildSessionId(childId)
+                    }
+                    val intent = Intent(context, PwxInstallStatusReceiver::class.java).apply {
+                        putExtra("pwx_target_package", primaryPackageName)
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        parentId,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    )
+                    parentSession.commit(pi.intentSender)
+                }
+                createdIds.clear()
+            } catch (t: Throwable) {
+                for (id in createdIds.asReversed()) {
+                    runCatching { installer.abandonSession(id) }
+                }
+                throw t
             }
-        } catch (t: Throwable) {
-            if (createdSessionId != -1) {
-                runCatching { installer.abandonSession(createdSessionId) }
+            return
+        }
+
+        // Single package (or API 26-28 fallback: install dependent libs sequentially first)
+        for (bundle in bundles) {
+            var sessionId = -1
+            try {
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                params.setAppPackageName(bundle.packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                sessionId = installer.createSession(params)
+                installer.openSession(sessionId).use { session ->
+                    writeBundleToSession(session, bundle.files)
+                    val intent = Intent(context, PwxInstallStatusReceiver::class.java).apply {
+                        putExtra("pwx_target_package", bundle.packageName)
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        sessionId,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    )
+                    session.commit(pi.intentSender)
+                    sessionId = -1
+                }
+            } catch (t: Throwable) {
+                if (sessionId != -1) {
+                    runCatching { installer.abandonSession(sessionId) }
+                }
+                throw t
             }
-            throw t
         }
     }
 }
