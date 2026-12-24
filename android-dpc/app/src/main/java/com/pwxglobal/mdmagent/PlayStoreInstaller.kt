@@ -56,7 +56,7 @@ object PlayStoreInstaller {
         if (cleanPackages.isEmpty()) return emptyList()
 
         val authJson = try {
-            fetchDispenserAuth(cleanDispenser)
+            fetchDispenserAuth(context, cleanDispenser)
         } catch (e: Exception) {
             return cleanPackages.map {
                 InstallResult(it, false, "Dispenser request failed: ${e.message ?: "unknown error"}")
@@ -64,7 +64,10 @@ object PlayStoreInstaller {
         }
 
         val email = authJson.optString("email", "").trim()
-        val aasToken = authJson.optString("aasToken", authJson.optString("auth", "")).trim()
+        val aasToken = authJson.optString(
+            "aasToken",
+            authJson.optString("aas_token", authJson.optString("auth", ""))
+        ).trim()
         if (email.isBlank() || aasToken.isBlank()) {
             return cleanPackages.map {
                 InstallResult(it, false, "Dispenser JSON did not include email and aasToken/auth.")
@@ -86,13 +89,30 @@ object PlayStoreInstaller {
         }
     }
 
-    private fun fetchDispenserAuth(dispenserUrl: String): JSONObject {
+    private fun isSameOrigin(targetUrl: String, serverUrl: String): Boolean {
+        return runCatching {
+            val a = URL(targetUrl)
+            val b = URL(serverUrl)
+            val aPort = if (a.port == -1) a.defaultPort else a.port
+            val bPort = if (b.port == -1) b.defaultPort else b.port
+            a.protocol.equals(b.protocol, ignoreCase = true) &&
+                a.host.equals(b.host, ignoreCase = true) &&
+                aPort == bPort
+        }.getOrDefault(false)
+    }
+
+    private fun fetchDispenserAuth(context: Context, dispenserUrl: String): JSONObject {
+        val serverUrl = PwxConfig.serverUrl(context)
+        val token = PwxConfig.checkinToken(context)
         val conn = (URL(dispenserUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
             readTimeout = 20000
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "PWX-Global-MDM-Agent/2.0")
+            if (token.isNotBlank() && serverUrl.startsWith("https://") && isSameOrigin(dispenserUrl, serverUrl)) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
         }
         val code = conn.responseCode
         if (code !in 200..299) {
@@ -109,16 +129,20 @@ object PlayStoreInstaller {
     private fun resolveViaGPlayApi(email: String, aasToken: String, packageName: String): List<Pair<String, String>> {
         val authHelperCls = Class.forName("com.aurora.gplayapi.helpers.AuthHelper")
         val authHelperObj = runCatching { authHelperCls.getField("INSTANCE").get(null) }.getOrNull()
-        val buildMethod = authHelperCls.methods.firstOrNull {
-            it.name == "build" && it.parameterCount >= 2
-        } ?: throw IllegalStateException("AuthHelper.build not found in gplayapi")
+        val buildMethod = authHelperCls.methods
+            .filter { it.name == "build" && it.parameterCount >= 2 }
+            .minByOrNull { it.parameterCount }
+            ?: throw IllegalStateException("AuthHelper.build not found in gplayapi")
 
-        val buildArgs = when (buildMethod.parameterCount) {
-            2 -> arrayOf<Any?>(email, aasToken)
-            3 -> arrayOf<Any?>(email, aasToken, null)
-            else -> arrayOfNulls<Any?>(buildMethod.parameterCount).also {
-                it[0] = email
-                it[1] = aasToken
+        val buildArgs = Array<Any?>(buildMethod.parameterCount) { null }
+        buildArgs[0] = email
+        buildArgs[1] = aasToken
+        if (buildMethod.parameterCount >= 3) {
+            val thirdType = buildMethod.parameterTypes[2]
+            if (thirdType.isEnum) {
+                buildArgs[2] = thirdType.enumConstants?.firstOrNull {
+                    it.toString().equals("AAS", ignoreCase = true)
+                } ?: thirdType.enumConstants?.firstOrNull()
             }
         }
         val authData = buildMethod.invoke(authHelperObj, *buildArgs)
@@ -136,9 +160,10 @@ object PlayStoreInstaller {
         val offerType = (readProperty(app, "offerType") as? Number)?.toInt() ?: 1
 
         val purchaseHelper = instantiateHelper("com.aurora.gplayapi.helpers.PurchaseHelper", authData)
-        val purchaseMethod = purchaseHelper.javaClass.methods.firstOrNull {
-            it.name == "purchase" && it.parameterCount >= 3
-        } ?: throw IllegalStateException("PurchaseHelper.purchase not found")
+        val purchaseMethod = purchaseHelper.javaClass.methods
+            .filter { it.name == "purchase" && it.parameterCount >= 3 }
+            .minByOrNull { it.parameterCount }
+            ?: throw IllegalStateException("PurchaseHelper.purchase not found")
 
         val purchaseArgs = arrayOfNulls<Any?>(purchaseMethod.parameterCount)
         purchaseArgs[0] = pkg
@@ -215,6 +240,10 @@ object PlayStoreInstaller {
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "PWX-Global-MDM-Agent/2.0")
                 }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code downloading $safeName")
+                }
                 conn.inputStream.use { input ->
                     session.openWrite(safeName, 0, -1).use { out ->
                         input.copyTo(out)
@@ -222,8 +251,10 @@ object PlayStoreInstaller {
                     }
                 }
             }
-            val intent = Intent(context, MainActivity::class.java)
-            val pi = PendingIntent.getActivity(
+            val intent = Intent(context, PwxInstallStatusReceiver::class.java).apply {
+                putExtra("pwx_target_package", packageName)
+            }
+            val pi = PendingIntent.getBroadcast(
                 context,
                 sessionId,
                 intent,

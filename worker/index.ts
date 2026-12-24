@@ -29,6 +29,8 @@ export interface Env {
   FIREBASE_PROJECT_ID?: string;
   MDM_CHECKIN_SECRET?: string;
   GITHUB_TOKEN?: string;
+  AURORA_EMAIL?: string;
+  AURORA_AAS_TOKEN?: string;
 }
 
 type DirectDpcCommandType =
@@ -1082,6 +1084,7 @@ const kPolicy = (ownerId: string) => `dpc:policy:${ownerId}`;
 const kCommands = (ownerId: string) => `dpc:commands:${ownerId}`;
 const kScripts = (ownerId: string) => `dpc:scripts:${ownerId}`;
 const kScriptLogs = (ownerId: string) => `dpc:script-logs:${ownerId}`;
+const kAuroraConfig = (ownerId: string) => `dpc:aurora:${ownerId}`;
 const kDevices = (ownerId: string) => `mdm:devices:${ownerId}`;
 const kApkMeta = (ownerId: string) => `dpc:apk:${ownerId}`;
 
@@ -1478,6 +1481,179 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         policy,
         scripts: scripts.slice().reverse(),
         pendingCommands,
+      });
+    }
+
+    // ---- Built-In Aurora Token Dispenser (admin config: Firebase Auth; device read: check-in Bearer token) ----
+    if (path === '/api/mdm/dpc/aurora-config' && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const saved = await kvReadJson<{ email?: string; aasToken?: string; updatedAtIso?: string } | null>(
+        kv,
+        kAuroraConfig(uid),
+        null
+      );
+      if (saved?.email && saved?.aasToken) {
+        return jsonResponse({
+          configured: true,
+          source: 'kv',
+          email: saved.email,
+          updatedAtIso: saved.updatedAtIso || '',
+          dispenserUrl: `${origin}/api/mdm/dpc/aurora-auth`,
+        });
+      }
+      const envEmail = (env.AURORA_EMAIL || '').trim();
+      const envToken = (env.AURORA_AAS_TOKEN || '').trim();
+      if (envEmail && envToken) {
+        return jsonResponse({
+          configured: true,
+          source: 'env',
+          email: envEmail,
+          updatedAtIso: '',
+          dispenserUrl: `${origin}/api/mdm/dpc/aurora-auth`,
+        });
+      }
+      return jsonResponse({
+        configured: false,
+        source: 'none',
+        email: '',
+        updatedAtIso: '',
+        dispenserUrl: `${origin}/api/mdm/dpc/aurora-auth`,
+      });
+    }
+
+    if (path === '/api/mdm/dpc/aurora-config' && method === 'PUT') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const body = await readJsonBody<{ email?: unknown; aasToken?: unknown }>(request);
+      const email = typeof body.email === 'string' ? body.email.trim() : '';
+      let rawToken = typeof body.aasToken === 'string' ? body.aasToken.trim() : '';
+      if (!/^[^\s@]{1,64}@[^\s@]{1,120}\.[^\s@]{2,24}$/.test(email)) {
+        return jsonResponse({ error: 'Enter a valid burner Gmail address.' }, 400);
+      }
+      if (!rawToken || rawToken.length < 16 || rawToken.length > 4096 || /\s/.test(rawToken)) {
+        return jsonResponse(
+          { error: 'Paste your oauth_token cookie (oauth2_4/...) or Aurora AAS token (aas_et/...) with no spaces.' },
+          400
+        );
+      }
+
+      let aasToken = rawToken;
+      let exchanged = false;
+      if (/^oauth2_4\//i.test(rawToken)) {
+        const randBytes = new Uint8Array(new ArrayBuffer(8));
+        crypto.getRandomValues(randBytes);
+        const androidId = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        const form = new URLSearchParams({
+          accountType: 'HOSTED_OR_GOOGLE',
+          Email: email,
+          has_permission: '1',
+          add_account: '1',
+          ACCESS_TOKEN: '1',
+          Token: rawToken,
+          service: 'ac2dm',
+          source: 'android',
+          androidId,
+          device_country: 'us',
+          operatorCountry: 'us',
+          lang: 'en',
+          sdk_version: '17',
+          google_play_services_version: '240913000',
+          client_sig: '38918a453d07199354f8b19af05ec6562ced5788',
+          callerSig: '38918a453d07199354f8b19af05ec6562ced5788',
+          droidguard_results: 'dummy123',
+        });
+        let exchangeRes: Response;
+        try {
+          exchangeRes = await fetch('https://android.clients.google.com/auth', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'Accept-Encoding': 'identity',
+              'User-Agent': 'GoogleAuth/1.4',
+            },
+            body: form.toString(),
+          });
+        } catch {
+          return jsonResponse(
+            { error: 'Could not reach Google auth endpoint to exchange oauth_token. Try again or paste an aas_et/... token.' },
+            502
+          );
+        }
+        const text = await exchangeRes.text();
+        const kvPairs: Record<string, string> = {};
+        for (const line of text.split(/\r?\n/)) {
+          const eq = line.indexOf('=');
+          if (eq > 0) {
+            kvPairs[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+          }
+        }
+        const minted = kvPairs.Token || '';
+        if (!exchangeRes.ok || !minted) {
+          const reason = kvPairs.Error || `HTTP ${exchangeRes.status}`;
+          return jsonResponse(
+            {
+              error: `Google rejected the oauth_token exchange (${reason}). Grab a fresh oauth_token cookie from https://accounts.google.com/EmbeddedSetup (incognito) and try again immediately.`,
+            },
+            400
+          );
+        }
+        aasToken = minted;
+        exchanged = true;
+      }
+
+      const updatedAtIso = new Date().toISOString();
+      await kv.put(kAuroraConfig(uid), JSON.stringify({ email, aasToken, updatedAtIso }));
+      return jsonResponse({
+        ok: true,
+        configured: true,
+        source: 'kv',
+        email,
+        updatedAtIso,
+        exchanged,
+        dispenserUrl: `${origin}/api/mdm/dpc/aurora-auth`,
+      });
+    }
+
+    if (path === '/api/mdm/dpc/aurora-config' && method === 'DELETE') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      await kv.delete(kAuroraConfig(uid));
+      return jsonResponse({
+        ok: true,
+        configured: Boolean(env.AURORA_EMAIL?.trim() && env.AURORA_AAS_TOKEN?.trim()),
+        source: env.AURORA_EMAIL?.trim() && env.AURORA_AAS_TOKEN?.trim() ? 'env' : 'none',
+        email: (env.AURORA_EMAIL || '').trim(),
+        updatedAtIso: '',
+        dispenserUrl: `${origin}/api/mdm/dpc/aurora-auth`,
+      });
+    }
+
+    if (path === '/api/mdm/dpc/aurora-auth' && method === 'GET') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const saved = await kvReadJson<{ email?: string; aasToken?: string } | null>(
+        kv,
+        kAuroraConfig(ownerId),
+        null
+      );
+      const email = (saved?.email || env.AURORA_EMAIL || '').trim();
+      const aasToken = (saved?.aasToken || env.AURORA_AAS_TOKEN || '').trim();
+      if (!email || !aasToken) {
+        return jsonResponse(
+          { error: 'Built-in Aurora dispenser not configured yet. Save email and AAS token in the dashboard.' },
+          404
+        );
+      }
+      return new Response(JSON.stringify({ email, aasToken }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
       });
     }
 

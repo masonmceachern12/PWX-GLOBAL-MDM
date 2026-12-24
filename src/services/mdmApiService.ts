@@ -1902,6 +1902,50 @@ export async function triggerGithubDpcBuild(
   return { ok: true, actionsUrl: body.actionsUrl || actionsUrl };
 }
 
+export interface AuroraDispenserStatus {
+  configured: boolean;
+  source: 'kv' | 'env' | 'none';
+  email: string;
+  updatedAtIso: string;
+  dispenserUrl: string;
+  exchanged?: boolean;
+}
+
+export async function fetchAuroraDispenserStatus(
+  firebaseIdToken: string
+): Promise<AuroraDispenserStatus> {
+  const res = await fetchDpcApi('/api/mdm/dpc/aurora-config', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  return parseApiJson<AuroraDispenserStatus>(res, 'Unable to load Aurora dispenser status');
+}
+
+export async function saveAuroraDispenserConfig(
+  firebaseIdToken: string,
+  email: string,
+  aasToken: string
+): Promise<AuroraDispenserStatus> {
+  const res = await fetchDpcApi('/api/mdm/dpc/aurora-config', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({ email: email.trim(), aasToken: aasToken.trim() }),
+  });
+  return parseApiJson<AuroraDispenserStatus>(res, 'Unable to save Aurora dispenser credentials');
+}
+
+export async function clearAuroraDispenserConfig(
+  firebaseIdToken: string
+): Promise<AuroraDispenserStatus> {
+  const res = await fetchDpcApi('/api/mdm/dpc/aurora-config', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  return parseApiJson<AuroraDispenserStatus>(res, 'Unable to clear Aurora dispenser credentials');
+}
+
 
 
 

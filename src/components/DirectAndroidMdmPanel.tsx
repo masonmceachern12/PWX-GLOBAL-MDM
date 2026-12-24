@@ -18,8 +18,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  clearAuroraDispenserConfig,
   deleteHostedDpcApk,
   enqueueDirectDpcCommand,
+  fetchAuroraDispenserStatus,
   fetchDirectDpcCommands,
   fetchDirectDpcPolicy,
   fetchDirectDpcScripts,
@@ -30,10 +32,12 @@ import {
   fetchMdmCheckinToken,
   getDpcApiBaseUrl,
   isStaticHostError,
+  saveAuroraDispenserConfig,
   saveDirectDpcPolicy,
   setDpcApiBaseUrl,
   syncHostedDpcApkFromGithub,
   uploadHostedDpcApk,
+  type AuroraDispenserStatus,
   type DirectDpcCommand,
   type DirectDpcCommandType,
   type DirectDpcPolicy,
@@ -318,6 +322,12 @@ export function DirectAndroidMdmPanel({
   const [generatedKeystore, setGeneratedKeystore] = useState<GeneratedAndroidKeystore | null>(null);
   const [generatingKeystore, setGeneratingKeystore] = useState(false);
 
+  // Built-in Cloudflare Worker Aurora dispenser state (never persists aasToken in browser storage)
+  const [auroraStatus, setAuroraStatus] = useState<AuroraDispenserStatus | null>(null);
+  const [auroraEmailInput, setAuroraEmailInput] = useState('');
+  const [auroraTokenInput, setAuroraTokenInput] = useState('');
+  const [savingAurora, setSavingAurora] = useState(false);
+
   const getIdToken = useCallback(async () => {
     if (!user) throw new Error('Sign in required.');
     return user.getIdToken();
@@ -331,7 +341,7 @@ export function DirectAndroidMdmPanel({
       const configuredBase = getDpcApiBaseUrl();
       const browserOrigin =
         configuredBase || (typeof window !== 'undefined' ? window.location.origin : undefined);
-      const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo] = await Promise.all([
+      const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo, auroraInfo] = await Promise.all([
         fetchMdmCheckinToken(idToken),
         fetchDirectDpcPolicy(idToken),
         fetchMdmCheckinDevices(idToken),
@@ -339,12 +349,17 @@ export function DirectAndroidMdmPanel({
         fetchDirectDpcScripts(idToken).catch(() => ({ scripts: [], logs: [], allowedActions: [] })),
         fetchHostedDpcApk(idToken, browserOrigin).catch(() => null),
         fetchDpcApkUploadToken(idToken, browserOrigin).catch(() => ({ token: '', serverUrl: '' })),
+        fetchAuroraDispenserStatus(idToken).catch(() => null),
       ]);
       setStaticHostMode(false);
       setSetupNotice('');
       setCheckinToken(tokenRes.token);
       setUploadToken(uploadInfo.token);
       setUploadServerUrl(uploadInfo.serverUrl);
+      if (auroraInfo) {
+        setAuroraStatus(auroraInfo);
+        if (auroraInfo.email) setAuroraEmailInput((prev) => prev || auroraInfo.email);
+      }
       if (tokenRes.checkinUrl) {
         try {
           setServerOrigin(new URL(tokenRes.checkinUrl).origin);
@@ -1023,15 +1038,29 @@ export function DirectAndroidMdmPanel({
                 <label className="block font-medium text-slate-700 mb-1">
                   Aurora / gplayapi Token Dispenser URL (HTTPS)
                 </label>
-                <input
-                  type="url"
-                  placeholder="https://your-dispenser.example/api/auth"
-                  value={policy.auroraDispenserUrl}
-                  onChange={(e) => setPolicy((p) => ({ ...p, auroraDispenserUrl: e.target.value }))}
-                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    placeholder={`${serverOrigin || 'https://pwx-global-md.powerxedits7567.workers.dev'}/api/mdm/dpc/aurora-auth`}
+                    value={policy.auroraDispenserUrl}
+                    onChange={(e) => setPolicy((p) => ({ ...p, auroraDispenserUrl: e.target.value }))}
+                    className="flex-1 min-w-0 px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const builtInUrl =
+                        auroraStatus?.dispenserUrl ||
+                        `${serverOrigin || window.location.origin}/api/mdm/dpc/aurora-auth`;
+                      setPolicy((p) => ({ ...p, auroraDispenserUrl: builtInUrl }));
+                    }}
+                    className="px-2.5 py-2 text-[11px] font-semibold text-green-900 bg-green-50 border border-green-200 rounded-lg hover:bg-green-100 whitespace-nowrap shrink-0"
+                  >
+                    Use Built-In URL
+                  </button>
+                </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Returns anonymous <span className="font-mono">{'{ email, aasToken }'}</span> JSON for <span className="font-mono">com.auroraoss:gplayapi</span> split-APK installs.
+                  Points phones to your built-in Cloudflare Worker dispenser (secured by each device&apos;s signed check-in token) or any external HTTPS dispenser returning <span className="font-mono">{'{ email, aasToken }'}</span>.
                 </p>
               </div>
               <div>
@@ -1076,6 +1105,121 @@ export function DirectAndroidMdmPanel({
                   onChange={(e) => setApkUrlsInput(e.target.value)}
                   className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
                 />
+              </div>
+              <div className="md:col-span-2 p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Built-In Aurora Token Dispenser (Hosted on Your Cloudflare Worker)
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Status:{' '}
+                      <strong className={auroraStatus?.configured ? 'text-green-800' : 'text-amber-800'}>
+                        {auroraStatus?.configured
+                          ? `Configured (${auroraStatus.source === 'env' ? 'Worker secret' : 'Cloudflare KV'}: ${auroraStatus.email})`
+                          : 'Not configured yet'}
+                      </strong>{' '}
+                      · Use a burner Gmail account only (never a real Google Workspace account/password).
+                    </p>
+                  </div>
+                  {auroraStatus?.source === 'kv' && (
+                    <button
+                      type="button"
+                      disabled={savingAurora}
+                      onClick={async () => {
+                        if (!user) return;
+                        setSavingAurora(true);
+                        setFeedback(null);
+                        try {
+                          const idToken = await user.getIdToken();
+                          const next = await clearAuroraDispenserConfig(idToken);
+                          setAuroraStatus(next);
+                          setAuroraTokenInput('');
+                          setFeedback({ type: 'ok', text: 'Cleared built-in Aurora credentials from Cloudflare KV.' });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to clear Aurora credentials.',
+                          });
+                        } finally {
+                          setSavingAurora(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-red-800 bg-white border border-red-200 rounded hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Clear Saved Token
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2">
+                  <input
+                    type="email"
+                    placeholder="burner-account@gmail.com"
+                    value={auroraEmailInput}
+                    onChange={(e) => setAuroraEmailInput(e.target.value)}
+                    autoComplete="off"
+                    className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="password"
+                    placeholder="Paste oauth2_4/... cookie OR aas_et/... token"
+                    value={auroraTokenInput}
+                    onChange={(e) => setAuroraTokenInput(e.target.value)}
+                    autoComplete="new-password"
+                    className="px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingAurora || !auroraEmailInput.trim() || !auroraTokenInput.trim()}
+                    onClick={async () => {
+                      if (!user) return;
+                      setSavingAurora(true);
+                      setFeedback(null);
+                      try {
+                        const idToken = await user.getIdToken();
+                        const next = await saveAuroraDispenserConfig(
+                          idToken,
+                          auroraEmailInput,
+                          auroraTokenInput
+                        );
+                        setAuroraStatus(next);
+                        setAuroraTokenInput('');
+                        setPolicy((p) => ({
+                          ...p,
+                          auroraDispenserUrl: p.auroraDispenserUrl || next.dispenserUrl,
+                        }));
+                        setFeedback({
+                          type: 'ok',
+                          text: next.exchanged
+                            ? 'Exchanged your oauth2_4/ cookie into a long-lived Aurora AAS token, saved it in Cloudflare KV, and auto-filled your dispenser URL. Click Save Policy to push to phones.'
+                            : 'Saved burner Aurora credentials in Cloudflare KV and auto-filled your dispenser URL. Click Save Policy to push to phones.',
+                        });
+                      } catch (err) {
+                        setFeedback({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Unable to save Aurora credentials.',
+                        });
+                      } finally {
+                        setSavingAurora(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {savingAurora ? 'Saving...' : 'Exchange & Save'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  No Python needed: open{' '}
+                  <a
+                    href="https://accounts.google.com/EmbeddedSetup"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline font-semibold text-slate-800"
+                  >
+                    accounts.google.com/EmbeddedSetup
+                  </a>{' '}
+                  (incognito), sign into your burner Gmail, press <span className="font-mono">F12</span> → Application → Cookies, copy <span className="font-mono">oauth_token</span> (<span className="font-mono">oauth2_4/...</span>), and paste it above. Your Worker converts it to <span className="font-mono">aas_et/...</span> automatically.
+                </p>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
