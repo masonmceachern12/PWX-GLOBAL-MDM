@@ -977,23 +977,112 @@ export interface MdmCheckinRecord {
   lastUpdateStatus?: string;
 }
 
+const DPC_API_BASE_URL_STORAGE_KEY = 'pwx_dpc_api_base_url';
+
+export class StaticHostError extends Error {
+  readonly isStaticHost = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'StaticHostError';
+  }
+}
+
+export function isStaticHostError(err: unknown): boolean {
+  if (err instanceof StaticHostError) return true;
+  if (err && typeof err === 'object' && 'isStaticHost' in err) {
+    return Boolean((err as { isStaticHost?: unknown }).isStaticHost);
+  }
+  return false;
+}
+
+export function validateDpcApiBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a valid backend URL starting with https:// (or http://localhost).');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocalHttp =
+    parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '::1');
+  if (parsed.protocol !== 'https:' && !isLocalHttp) {
+    throw new Error('Backend API URL must use HTTPS (http:// is only allowed for localhost).');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Backend API URL cannot contain embedded credentials.');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Backend API URL cannot include query parameters or fragments.');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function getDpcApiBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const saved = window.localStorage.getItem(DPC_API_BASE_URL_STORAGE_KEY) || '';
+    return validateDpcApiBaseUrl(saved);
+  } catch {
+    return '';
+  }
+}
+
+export function setDpcApiBaseUrl(raw: string): string {
+  const clean = validateDpcApiBaseUrl(raw);
+  if (typeof window !== 'undefined') {
+    if (clean) {
+      window.localStorage.setItem(DPC_API_BASE_URL_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(DPC_API_BASE_URL_STORAGE_KEY);
+    }
+  }
+  return clean;
+}
+
+export function dpcApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getDpcApiBaseUrl();
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
+async function parseApiJson<T>(res: Response, fallbackMsg: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    throw new StaticHostError(
+      `Static host detected: API returned ${contentType || 'non-JSON'} (HTTP ${res.status}) instead of JSON. Connect your Express backend URL or open the app from its Node/Express host.`
+    );
+  }
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(body.error || `${fallbackMsg} (HTTP ${res.status}).`);
+  }
+  return body;
+}
+
+async function fetchDpcApi(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(dpcApiUrl(path), init);
+}
+
 export async function fetchMdmCheckinToken(
   firebaseIdToken: string
 ): Promise<{ token: string; checkinUrl: string }> {
-  const res = await fetch('/api/mdm/checkin/token', {
+  const res = await fetchDpcApi('/api/mdm/checkin/token', {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    token?: string;
-    checkinUrl?: string;
-    error?: string;
-  };
-  if (!res.ok || !body.token) {
-    throw new Error(body.error || `Unable to fetch check-in token (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ token?: string; checkinUrl?: string }>(
+    res,
+    'Unable to fetch check-in token'
+  );
+  if (!body.token) {
+    throw new Error(`Unable to fetch check-in token (HTTP ${res.status}).`);
   }
+  const fallbackOrigin = getDpcApiBaseUrl() || window.location.origin;
   return {
     token: body.token,
-    checkinUrl: body.checkinUrl || `${window.location.origin}/api/mdm/checkin`,
+    checkinUrl: body.checkinUrl || `${fallbackOrigin}/api/mdm/checkin`,
   };
 }
 
@@ -1001,10 +1090,10 @@ export async function fetchMdmCheckinDevices(
   firebaseIdToken: string
 ): Promise<MdmCheckinRecord[]> {
   try {
-    const res = await fetch('/api/mdm/checkin/devices', {
+    const res = await fetchDpcApi('/api/mdm/checkin/devices', {
       headers: { Authorization: `Bearer ${firebaseIdToken}` },
     });
-    const contentType = res.headers.get('content-type') || '';
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json') || !res.ok) return [];
     const body = (await res.json().catch(() => ({}))) as { devices?: MdmCheckinRecord[] };
     return Array.isArray(body.devices) ? body.devices : [];
@@ -1021,7 +1110,7 @@ export async function generateWindowsEnrollmentScript(
     screenLockMinutes: number;
   }
 ): Promise<string> {
-  const res = await fetch('/api/windows-mdm/script', {
+  const res = await fetchDpcApi('/api/windows-mdm/script', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1029,6 +1118,12 @@ export async function generateWindowsEnrollmentScript(
     },
     body: JSON.stringify(options),
   });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new StaticHostError(
+      'Static host detected: Windows script endpoint returned HTML instead of PowerShell. Connect your Express backend URL or open the app from its Node/Express host.'
+    );
+  }
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(errBody.error || `Windows script generation failed (HTTP ${res.status}).`);
@@ -1234,15 +1329,15 @@ export interface DirectDpcCommand {
 }
 
 export async function fetchDirectDpcPolicy(firebaseIdToken: string): Promise<DirectDpcPolicy> {
-  const res = await fetch('/api/mdm/dpc/policy', {
+  const res = await fetchDpcApi('/api/mdm/dpc/policy', {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    policy?: DirectDpcPolicy;
-    error?: string;
-  };
-  if (!res.ok || !body.policy) {
-    throw new Error(body.error || `Unable to load Direct DPC policy (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ policy?: DirectDpcPolicy }>(
+    res,
+    'Unable to load Direct DPC policy'
+  );
+  if (!body.policy) {
+    throw new Error(`Unable to load Direct DPC policy (HTTP ${res.status}).`);
   }
   return body.policy;
 }
@@ -1251,7 +1346,7 @@ export async function saveDirectDpcPolicy(
   firebaseIdToken: string,
   policy: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'>
 ): Promise<DirectDpcPolicy> {
-  const res = await fetch('/api/mdm/dpc/policy', {
+  const res = await fetchDpcApi('/api/mdm/dpc/policy', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -1259,27 +1354,24 @@ export async function saveDirectDpcPolicy(
     },
     body: JSON.stringify(policy),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    policy?: DirectDpcPolicy;
-    error?: string;
-  };
-  if (!res.ok || !body.policy) {
-    throw new Error(body.error || `Unable to save Direct DPC policy (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ policy?: DirectDpcPolicy }>(
+    res,
+    'Unable to save Direct DPC policy'
+  );
+  if (!body.policy) {
+    throw new Error(`Unable to save Direct DPC policy (HTTP ${res.status}).`);
   }
   return body.policy;
 }
 
 export async function fetchDirectDpcCommands(firebaseIdToken: string): Promise<DirectDpcCommand[]> {
-  const res = await fetch('/api/mdm/dpc/commands', {
+  const res = await fetchDpcApi('/api/mdm/dpc/commands', {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    commands?: DirectDpcCommand[];
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(body.error || `Unable to load DPC commands (HTTP ${res.status}).`);
-  }
+  const body = await parseApiJson<{ commands?: DirectDpcCommand[] }>(
+    res,
+    'Unable to load DPC commands'
+  );
   return Array.isArray(body.commands) ? body.commands : [];
 }
 
@@ -1289,7 +1381,7 @@ export async function enqueueDirectDpcCommand(
   type: DirectDpcCommandType,
   payload?: Record<string, unknown>
 ): Promise<DirectDpcCommand> {
-  const res = await fetch('/api/mdm/dpc/command', {
+  const res = await fetchDpcApi('/api/mdm/dpc/command', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1297,12 +1389,9 @@ export async function enqueueDirectDpcCommand(
     },
     body: JSON.stringify({ deviceId, type, ...(payload ? { payload } : {}) }),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    command?: DirectDpcCommand;
-    error?: string;
-  };
-  if (!res.ok || !body.command) {
-    throw new Error(body.error || `Unable to queue command (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ command?: DirectDpcCommand }>(res, 'Unable to queue command');
+  if (!body.command) {
+    throw new Error(`Unable to queue command (HTTP ${res.status}).`);
   }
   return body.command;
 }
@@ -1312,18 +1401,14 @@ export async function fetchDirectDpcScripts(firebaseIdToken: string): Promise<{
   logs: DirectDpcScriptLog[];
   allowedActions: string[];
 }> {
-  const res = await fetch('/api/mdm/dpc/scripts', {
+  const res = await fetchDpcApi('/api/mdm/dpc/scripts', {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = await parseApiJson<{
     scripts?: DirectDpcScript[];
     logs?: DirectDpcScriptLog[];
     allowedActions?: string[];
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(body.error || `Unable to load DPM scripts (HTTP ${res.status}).`);
-  }
+  }>(res, 'Unable to load DPM scripts');
   return {
     scripts: Array.isArray(body.scripts) ? body.scripts : [],
     logs: Array.isArray(body.logs) ? body.logs : [],
@@ -1343,7 +1428,7 @@ export async function saveDirectDpcScript(
     actions: DirectDpcScriptAction[];
   }
 ): Promise<DirectDpcScript> {
-  const res = await fetch('/api/mdm/dpc/scripts', {
+  const res = await fetchDpcApi('/api/mdm/dpc/scripts', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1351,12 +1436,9 @@ export async function saveDirectDpcScript(
     },
     body: JSON.stringify(input),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    script?: DirectDpcScript;
-    error?: string;
-  };
-  if (!res.ok || !body.script) {
-    throw new Error(body.error || `Unable to save DPM script (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ script?: DirectDpcScript }>(res, 'Unable to save DPM script');
+  if (!body.script) {
+    throw new Error(`Unable to save DPM script (HTTP ${res.status}).`);
   }
   return body.script;
 }
@@ -1365,14 +1447,11 @@ export async function deleteDirectDpcScript(
   firebaseIdToken: string,
   scriptId: string
 ): Promise<void> {
-  const res = await fetch(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}`, {
+  const res = await fetchDpcApi(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || `Unable to delete DPM script (HTTP ${res.status}).`);
-  }
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to delete DPM script');
 }
 
 export async function runDirectDpcScript(
@@ -1380,7 +1459,7 @@ export async function runDirectDpcScript(
   scriptId: string,
   deviceId?: string
 ): Promise<{ queuedCount: number }> {
-  const res = await fetch(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}/run`, {
+  const res = await fetchDpcApi(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}/run`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1388,13 +1467,7 @@ export async function runDirectDpcScript(
     },
     body: JSON.stringify(deviceId ? { deviceId } : {}),
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    queuedCount?: number;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(body.error || `Unable to run DPM script (HTTP ${res.status}).`);
-  }
+  const body = await parseApiJson<{ queuedCount?: number }>(res, 'Unable to run DPM script');
   return { queuedCount: body.queuedCount ?? 0 };
 }
 
@@ -1402,7 +1475,7 @@ export async function downloadDirectDpcAgentZip(
   firebaseIdToken: string,
   serverOrigin: string
 ): Promise<Blob> {
-  const res = await fetch('/api/mdm/dpc/agent-project.zip', {
+  const res = await fetchDpcApi('/api/mdm/dpc/agent-project.zip', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1410,6 +1483,12 @@ export async function downloadDirectDpcAgentZip(
     },
     body: JSON.stringify({ serverOrigin }),
   });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new StaticHostError(
+      'Static host detected: Agent zip endpoint returned HTML instead of a zip file. Connect your Express backend URL or open the app from its Node/Express host.'
+    );
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Unable to build Android DPC project (HTTP ${res.status}).`);
@@ -1434,16 +1513,13 @@ export async function fetchHostedDpcApk(
   origin?: string
 ): Promise<HostedDpcApkInfo | null> {
   const qs = origin ? `?origin=${encodeURIComponent(origin)}` : '';
-  const res = await fetch(`/api/mdm/dpc/apk/meta${qs}`, {
+  const res = await fetchDpcApi(`/api/mdm/dpc/apk/meta${qs}`, {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    apk?: HostedDpcApkInfo | null;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(body.error || `Unable to load hosted APK (HTTP ${res.status}).`);
-  }
+  const body = await parseApiJson<{ apk?: HostedDpcApkInfo | null }>(
+    res,
+    'Unable to load hosted APK'
+  );
   return body.apk ?? null;
 }
 
@@ -1466,30 +1542,24 @@ export async function uploadHostedDpcApk(
   if (options?.origin) {
     headers['X-Server-Origin'] = options.origin;
   }
-  const res = await fetch('/api/mdm/dpc/apk', {
+  const res = await fetchDpcApi('/api/mdm/dpc/apk', {
     method: 'POST',
     headers,
     body: file,
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    apk?: HostedDpcApkInfo;
-    error?: string;
-  };
-  if (!res.ok || !body.apk) {
-    throw new Error(body.error || `Unable to upload APK (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ apk?: HostedDpcApkInfo }>(res, 'Unable to upload APK');
+  if (!body.apk) {
+    throw new Error(`Unable to upload APK (HTTP ${res.status}).`);
   }
   return body.apk;
 }
 
 export async function deleteHostedDpcApk(firebaseIdToken: string): Promise<void> {
-  const res = await fetch('/api/mdm/dpc/apk', {
+  const res = await fetchDpcApi('/api/mdm/dpc/apk', {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || `Unable to delete hosted APK (HTTP ${res.status}).`);
-  }
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to delete hosted APK');
 }
 
 export async function fetchDpcApkUploadToken(
@@ -1497,16 +1567,15 @@ export async function fetchDpcApkUploadToken(
   origin?: string
 ): Promise<{ token: string; serverUrl: string }> {
   const qs = origin ? `?origin=${encodeURIComponent(origin)}` : '';
-  const res = await fetch(`/api/mdm/dpc/apk/upload-token${qs}`, {
+  const res = await fetchDpcApi(`/api/mdm/dpc/apk/upload-token${qs}`, {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
-  const body = (await res.json().catch(() => ({}))) as {
-    token?: string;
-    serverUrl?: string;
-    error?: string;
-  };
-  if (!res.ok || !body.token || !body.serverUrl) {
-    throw new Error(body.error || `Unable to fetch APK upload token (HTTP ${res.status}).`);
+  const body = await parseApiJson<{ token?: string; serverUrl?: string }>(
+    res,
+    'Unable to fetch APK upload token'
+  );
+  if (!body.token || !body.serverUrl) {
+    throw new Error(`Unable to fetch APK upload token (HTTP ${res.status}).`);
   }
   return { token: body.token, serverUrl: body.serverUrl };
 }
@@ -1525,20 +1594,29 @@ export async function syncHostedDpcApkFromGithub(
     throw new Error('Enter a valid GitHub repo in owner/repo format.');
   }
 
-  const res = await fetch('/api/mdm/dpc/github-sync', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${firebaseIdToken}`,
-    },
-    body: JSON.stringify({
-      repo: cleanRepo,
-      githubToken: options?.githubToken || undefined,
-      origin: options?.origin || undefined,
-    }),
-  });
+  let res: Response | null = null;
+  let shouldFallbackToGithub = false;
+  try {
+    res = await fetchDpcApi('/api/mdm/dpc/github-sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+      body: JSON.stringify({
+        repo: cleanRepo,
+        githubToken: options?.githubToken || undefined,
+        origin: options?.origin || undefined,
+      }),
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    shouldFallbackToGithub =
+      res.status === 404 || res.status === 405 || !contentType.includes('application/json');
+  } catch {
+    shouldFallbackToGithub = true;
+  }
 
-  if (res.status === 404 || res.status === 405) {
+  if (shouldFallbackToGithub || !res) {
     // Static host (e.g. Cloudflare Workers / preview) doesn't run Express POST /api routes.
     // Fall back directly to GitHub's public CORS-enabled Releases API.
     const ghHeaders: Record<string, string> = {
@@ -1600,14 +1678,13 @@ export async function syncHostedDpcApkFromGithub(
     };
   }
 
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = await parseApiJson<{
     apk?: HostedDpcApkInfo;
     repo?: string;
     releaseName?: string;
-    error?: string;
-  };
-  if (!res.ok || !body.apk) {
-    throw new Error(body.error || `Unable to sync APK from GitHub (HTTP ${res.status}).`);
+  }>(res, 'Unable to sync APK from GitHub');
+  if (!body.apk) {
+    throw new Error(`Unable to sync APK from GitHub (HTTP ${res.status}).`);
   }
   return {
     apk: body.apk,
@@ -1616,5 +1693,6 @@ export async function syncHostedDpcApkFromGithub(
     hostedLocally: true,
   };
 }
+
 
 

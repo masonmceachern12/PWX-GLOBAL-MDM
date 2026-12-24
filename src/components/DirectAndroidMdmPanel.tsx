@@ -26,7 +26,10 @@ import {
   fetchHostedDpcApk,
   fetchMdmCheckinDevices,
   fetchMdmCheckinToken,
+  getDpcApiBaseUrl,
+  isStaticHostError,
   saveDirectDpcPolicy,
+  setDpcApiBaseUrl,
   syncHostedDpcApkFromGithub,
   uploadHostedDpcApk,
   type DirectDpcCommand,
@@ -261,11 +264,17 @@ export function DirectAndroidMdmPanel({
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [staticHostMode, setStaticHostMode] = useState(false);
+  const [setupNotice, setSetupNotice] = useState('');
+  const [apiBaseUrlInput, setApiBaseUrlInput] = useState(() => getDpcApiBaseUrl());
+  const [apiBaseUrlError, setApiBaseUrlError] = useState('');
 
   const [checkinToken, setCheckinToken] = useState('');
-  const [serverOrigin, setServerOrigin] = useState(() =>
-    typeof window !== 'undefined' ? window.location.origin : ''
-  );
+  const [serverOrigin, setServerOrigin] = useState(() => {
+    const saved = getDpcApiBaseUrl();
+    if (saved) return saved;
+    return typeof window !== 'undefined' ? window.location.origin : '';
+  });
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [blockedAppsInput, setBlockedAppsInput] = useState('');
   const [suspendedAppsInput, setSuspendedAppsInput] = useState('');
@@ -309,7 +318,9 @@ export function DirectAndroidMdmPanel({
     setLoading(true);
     try {
       const idToken = await user.getIdToken();
-      const browserOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const configuredBase = getDpcApiBaseUrl();
+      const browserOrigin =
+        configuredBase || (typeof window !== 'undefined' ? window.location.origin : undefined);
       const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo] = await Promise.all([
         fetchMdmCheckinToken(idToken),
         fetchDirectDpcPolicy(idToken),
@@ -319,6 +330,8 @@ export function DirectAndroidMdmPanel({
         fetchHostedDpcApk(idToken, browserOrigin).catch(() => null),
         fetchDpcApkUploadToken(idToken, browserOrigin).catch(() => ({ token: '', serverUrl: '' })),
       ]);
+      setStaticHostMode(false);
+      setSetupNotice('');
       setCheckinToken(tokenRes.token);
       setUploadToken(uploadInfo.token);
       setUploadServerUrl(uploadInfo.serverUrl);
@@ -326,7 +339,7 @@ export function DirectAndroidMdmPanel({
         try {
           setServerOrigin(new URL(tokenRes.checkinUrl).origin);
         } catch {
-          // Keep default window origin
+          // Keep default origin
         }
       }
       setHostedApk(apkInfo);
@@ -352,14 +365,52 @@ export function DirectAndroidMdmPanel({
       setScriptLogs(scriptsRes.logs);
       setAllowedActions(scriptsRes.allowedActions);
     } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to load Direct Android MDM.',
-      });
+      const msg = err instanceof Error ? err.message : 'Unable to load Direct Android MDM.';
+      if (isStaticHostError(err) || msg.includes('MDM_KV')) {
+        setStaticHostMode(true);
+        setSetupNotice(msg.includes('MDM_KV') ? msg : '');
+        setFeedback((prev) =>
+          prev?.type === 'err' && (prev.text.includes('Static host detected') || prev.text.includes('MDM_KV'))
+            ? null
+            : prev
+        );
+        const fallbackBase = getDpcApiBaseUrl();
+        if (fallbackBase) {
+          setServerOrigin(fallbackBase);
+        }
+      } else {
+        setFeedback({
+          type: 'err',
+          text: msg,
+        });
+      }
     } finally {
       setLoading(false);
     }
   }, [user]);
+
+  const handleSaveApiBaseUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setApiBaseUrlError('');
+    setFeedback(null);
+    try {
+      const clean = setDpcApiBaseUrl(apiBaseUrlInput);
+      setApiBaseUrlInput(clean);
+      setServerOrigin(clean || (typeof window !== 'undefined' ? window.location.origin : ''));
+      await loadAll();
+    } catch (err) {
+      setApiBaseUrlError(err instanceof Error ? err.message : 'Invalid backend API URL.');
+    }
+  };
+
+  const handleClearApiBaseUrl = async () => {
+    setApiBaseUrlError('');
+    setFeedback(null);
+    setDpcApiBaseUrl('');
+    setApiBaseUrlInput('');
+    setServerOrigin(typeof window !== 'undefined' ? window.location.origin : '');
+    await loadAll();
+  };
 
   useEffect(() => {
     void loadAll();
@@ -700,6 +751,102 @@ export function DirectAndroidMdmPanel({
             Dismiss
           </button>
         </div>
+      )}
+
+      {(staticHostMode || getDpcApiBaseUrl()) && (
+        <section
+          className={`rounded-xl border px-4 py-3.5 text-xs space-y-2.5 ${
+            staticHostMode
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-slate-50 border-slate-200 text-slate-800'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                staticHostMode ? 'text-amber-700' : 'text-slate-600'
+              }`}
+            />
+            <div className="space-y-1.5">
+              <p className="font-semibold">
+                {staticHostMode
+                  ? setupNotice
+                    ? 'Almost done: bind your free Cloudflare KV namespace (MDM_KV)'
+                    : 'Finish enabling your self-hosted Cloudflare Worker API'
+                  : `Using custom API URL override: ${getDpcApiBaseUrl()}`}
+              </p>
+              {staticHostMode ? (
+                <div className="space-y-1 text-amber-900/90">
+                  <p>
+                    {setupNotice ||
+                      'This app now includes its own built-in Cloudflare Worker backend (worker/index.ts + wrangler.jsonc) — no external Express server needed.'}
+                  </p>
+                  <ol className="list-decimal list-inside space-y-0.5 pt-0.5">
+                    <li>
+                      Push the latest repo changes to GitHub so Cloudflare Workers deploys{' '}
+                      <span className="font-mono">worker/index.ts</span> automatically.
+                    </li>
+                    <li>
+                      In Cloudflare Dashboard → <strong>Workers &amp; Pages</strong> →{' '}
+                      <span className="font-mono">pwx-global-md</span> → <strong>Settings → Bindings</strong>,
+                      add a free <strong>KV Namespace</strong> named <span className="font-mono font-semibold">MDM_KV</span> and redeploy.
+                    </li>
+                  </ol>
+                  <p className="pt-0.5">
+                    Until then, policy drafts, Custom DPM Scripts, GitHub APK sync, and QR generation still work right here.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-slate-600">
+                  All Direct DPC policy, script, device, and command requests are routed to this custom HTTPS URL.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <details className="pt-0.5">
+            <summary className="cursor-pointer font-semibold text-slate-700 hover:text-slate-900">
+              Advanced: optional custom API URL override
+            </summary>
+            <form
+              onSubmit={(e) => void handleSaveApiBaseUrl(e)}
+              className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2"
+            >
+              <label htmlFor="dpc-api-base-url" className="font-semibold whitespace-nowrap shrink-0">
+                API URL
+              </label>
+              <input
+                id="dpc-api-base-url"
+                type="url"
+                value={apiBaseUrlInput}
+                onChange={(e) => {
+                  setApiBaseUrlInput(e.target.value);
+                  if (apiBaseUrlError) setApiBaseUrlError('');
+                }}
+                placeholder="Leave blank to use this site's own Cloudflare Worker"
+                className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-green-800/30 focus:border-green-800"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {loading ? 'Connecting...' : 'Save & Reconnect'}
+              </button>
+              {(apiBaseUrlInput || getDpcApiBaseUrl()) && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearApiBaseUrl()}
+                  disabled={loading}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </form>
+            {apiBaseUrlError && <p className="text-red-700 font-medium pt-1">{apiBaseUrlError}</p>}
+          </details>
+        </section>
       )}
 
       {/* Header */}

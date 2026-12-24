@@ -124,6 +124,35 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+
+  const allowedMdmOrigins = new Set<string>(
+    [
+      DEFAULT_HOSTING_ORIGIN,
+      ...(process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .filter(Boolean),
+    ].filter(Boolean)
+  );
+
+  app.use(['/api/mdm', '/api/windows-mdm'], (req: Request, res: Response, next) => {
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (reqOrigin && allowedMdmOrigins.has(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-File-Name, X-Agent-Version-Code, X-Signature-Checksum, X-Server-Origin'
+      );
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   const port = Number(process.env.PORT || 3000);
 
   // =========================================================================
