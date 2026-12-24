@@ -17,6 +17,7 @@ object PwxConfig {
     private const val KEY_LAST_UPDATE_ATTEMPT = "last_update_attempt_ver"
     private const val KEY_LAST_UPDATE_ATTEMPT_MS = "last_update_attempt_ms"
     private const val KEY_LAST_UPDATE_STATUS = "last_update_status"
+    private const val KEY_LAST_PLAY_STATUS = "last_play_status"
     private const val KEY_LAST_SCRIPTS = "last_script_versions"
 
     // Injected via QR PROVISIONING_ADMIN_EXTRAS_BUNDLE — never commit secrets to git
@@ -114,7 +115,7 @@ object PwxConfig {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_LAST_UPDATE_ATTEMPT, ver)
             .putLong(KEY_LAST_UPDATE_ATTEMPT_MS, timestampMs)
-            .apply()
+            .commit()
     }
 
     fun lastUpdateStatus(context: Context): String =
@@ -123,7 +124,16 @@ object PwxConfig {
     fun setLastUpdateStatus(context: Context, status: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_LAST_UPDATE_STATUS, status.take(220))
-            .apply()
+            .commit()
+    }
+
+    fun lastPlayStatus(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_PLAY_STATUS, "") ?: ""
+
+    fun setLastPlayStatus(context: Context, status: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_PLAY_STATUS, status.take(220))
+            .commit()
     }
 
     fun lastScriptVersions(context: Context): Set<String> =

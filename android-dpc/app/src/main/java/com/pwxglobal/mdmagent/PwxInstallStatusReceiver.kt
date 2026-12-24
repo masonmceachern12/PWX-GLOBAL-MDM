@@ -36,6 +36,8 @@ class PwxInstallStatusReceiver : BroadcastReceiver() {
             if (status == PackageInstaller.STATUS_SUCCESS) {
                 PwxConfig.setLastUpdateAttempt(context, PwxPolicyEnforcer.currentVersionCode(context), 0L)
             }
+        } else {
+            PwxConfig.setLastPlayStatus(context, summary)
         }
     }
 }

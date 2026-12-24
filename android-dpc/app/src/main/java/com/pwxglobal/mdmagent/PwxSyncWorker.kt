@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -75,8 +76,21 @@ class PwxSyncWorker(
             val resp = JSONObject(respText)
             val policy = resp.optJSONObject("policy")
             val scripts = resp.optJSONArray("scripts")
+            val commands = resp.optJSONArray("pendingCommands")
+            val hasExplicitUpdate = (0 until (commands?.length() ?: 0)).any { idx ->
+                commands?.optJSONObject(idx)?.optString("type") == "UPDATE_AGENT"
+            }
+            val hasExplicitPlayInstall = (0 until (commands?.length() ?: 0)).any { idx ->
+                commands?.optJSONObject(idx)?.optString("type") == "INSTALL_PLAY_APPS"
+            }
+            val initialUpdateStatus = PwxConfig.lastUpdateStatus(applicationContext)
             if (policy != null) {
-                PwxPolicyEnforcer.applyPolicy(applicationContext, policy)
+                PwxPolicyEnforcer.applyPolicy(
+                    applicationContext,
+                    policy,
+                    skipAutoOta = hasExplicitUpdate,
+                    skipAutoPlayInstall = hasExplicitPlayInstall
+                )
             }
 
             // Auto-run newly published/updated enabled scripts targeting this device or all devices
@@ -107,7 +121,6 @@ class PwxSyncWorker(
                 PwxConfig.setLastScriptVersions(applicationContext, executedKeys)
             }
 
-            val commands = resp.optJSONArray("pendingCommands")
             if (commands != null) {
                 for (i in 0 until commands.length()) {
                     val cmd = commands.optJSONObject(i) ?: continue
@@ -124,6 +137,11 @@ class PwxSyncWorker(
 
             if (logsToSend.length() > 0) {
                 postScriptLogs(serverUrl, token, deviceId, logsToSend)
+            }
+
+            val finalUpdateStatus = PwxConfig.lastUpdateStatus(applicationContext)
+            if (finalUpdateStatus != initialUpdateStatus && finalUpdateStatus.isNotBlank()) {
+                reportUpdateStatus(serverUrl, token, body, finalUpdateStatus)
             }
 
             PwxConfig.setLastSync(applicationContext, Instant.now().toString())
@@ -152,8 +170,29 @@ class PwxSyncWorker(
         } catch (_: Exception) {}
     }
 
+    private fun reportUpdateStatus(serverUrl: String, token: String, baseBody: JSONObject, status: String) {
+        try {
+            val payload = JSONObject(baseBody.toString()).apply {
+                put("agentVersionCode", PwxPolicyEnforcer.currentVersionCode(applicationContext))
+                put("lastUpdateStatus", status)
+            }
+            val conn = (URL("$serverUrl/api/mdm/dpc/sync").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
+            conn.responseCode
+            conn.disconnect()
+        } catch (_: Exception) {}
+    }
+
     companion object {
         private const val PERIODIC_WORK_NAME = "pwx_mdm_periodic_sync"
+        private const val MANUAL_WORK_NAME = "pwx_mdm_manual_sync"
 
         fun schedulePeriodic(context: Context, replaceExisting: Boolean = false) {
             val constraints = Constraints.Builder()
@@ -170,8 +209,17 @@ class PwxSyncWorker(
         }
 
         fun runNow(context: Context) {
-            val req = OneTimeWorkRequestBuilder<PwxSyncWorker>().build()
-            WorkManager.getInstance(context).enqueue(req)
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = OneTimeWorkRequestBuilder<PwxSyncWorker>()
+                .setConstraints(constraints)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                MANUAL_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                req
+            )
         }
     }
 }

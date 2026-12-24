@@ -13,10 +13,13 @@ import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
+    private var statusView: TextView? = null
+    private var isDeviceOwner: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val isOwner = dpm.isDeviceOwnerApp(packageName)
+        isDeviceOwner = dpm.isDeviceOwnerApp(packageName)
         val orgName = PwxConfig.orgName(this).ifBlank { "PWX Global MDM Agent" }
 
         val root = LinearLayout(this).apply {
@@ -45,25 +48,38 @@ class MainActivity : AppCompatActivity() {
             text = orgName
             textSize = 22f
         }
-        val lastOta = PwxConfig.lastUpdateStatus(this@MainActivity).ifBlank { "No updates applied yet" }
         val status = TextView(this).apply {
-            text = "Device Owner: ${if (isOwner) "Active" else "Not provisioned"}\n" +
-                "Agent VersionCode: ${PwxPolicyEnforcer.currentVersionCode(this@MainActivity)}\n" +
-                "Last Update Status: $lastOta\n" +
-                "Server: cloud.pwxglobal.co.uk\n" +
-                "Last Sync: ${PwxConfig.lastSync(this@MainActivity)}"
+            text = buildStatusText()
             setPadding(0, 24, 0, 32)
         }
+        statusView = status
+
         val syncBtn = Button(this).apply {
             text = "Sync Policy Now"
             setOnClickListener {
                 PwxSyncWorker.runNow(this@MainActivity)
-                status.text = "Sync triggered! Wait a moment and reopen to check status."
+                status.text = buildStatusText() + "\n\nSync triggered — wait ~30s and reopen to see updated status."
             }
         }
         root.addView(title)
         root.addView(status)
         root.addView(syncBtn)
         setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        statusView?.text = buildStatusText()
+    }
+
+    private fun buildStatusText(): String {
+        val lastOta = PwxConfig.lastUpdateStatus(this).ifBlank { "No updates applied yet" }
+        val lastPlay = PwxConfig.lastPlayStatus(this).ifBlank { "No Aurora installs yet" }
+        return "Device Owner: ${if (isDeviceOwner) "Active" else "Not provisioned"}\n" +
+            "Agent VersionCode: ${PwxPolicyEnforcer.currentVersionCode(this)}\n" +
+            "Last Update Status: $lastOta\n" +
+            "Last Aurora Status: $lastPlay\n" +
+            "Server: cloud.pwxglobal.co.uk\n" +
+            "Last Sync: ${PwxConfig.lastSync(this)}"
     }
 }

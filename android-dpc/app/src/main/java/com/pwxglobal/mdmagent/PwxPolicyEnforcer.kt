@@ -19,7 +19,15 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object PwxPolicyEnforcer {
-    fun applyPolicy(context: Context, policy: JSONObject, forceWallpaper: Boolean = false) {
+    private val installLock = Any()
+
+    fun applyPolicy(
+        context: Context,
+        policy: JSONObject,
+        forceWallpaper: Boolean = false,
+        skipAutoOta: Boolean = false,
+        skipAutoPlayInstall: Boolean = false
+    ) {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = PwxDeviceAdminReceiver.componentName(context)
         if (!dpm.isDeviceOwnerApp(context.packageName)) return
@@ -392,23 +400,27 @@ object PwxPolicyEnforcer {
         }
 
         // Auto-install Aurora / gplayapi packages when a dispenser URL is configured
-        val dispenserUrl = policy.optString("auroraDispenserUrl", "").trim()
-        val playPkgs = jsonArrayToList(policy.optJSONArray("playStoreAppPackages"))
-        if (dispenserUrl.startsWith("https://") && playPkgs.isNotEmpty()) {
-            val prevPlay = PwxConfig.lastPlayApps(context)
-            val missing = playPkgs.filter { !prevPlay.contains(it) }
-            if (missing.isNotEmpty()) {
-                val results = PlayStoreInstaller.installPackages(context, missing, dispenserUrl)
-                val succeeded = results.filter { it.ok }.map { it.packageName }.toSet()
-                PwxConfig.setLastPlayApps(context, (prevPlay.intersect(playPkgs.toSet())) + succeeded)
+        if (!skipAutoPlayInstall) {
+            val dispenserUrl = policy.optString("auroraDispenserUrl", "").trim()
+            val playPkgs = jsonArrayToList(policy.optJSONArray("playStoreAppPackages"))
+            if (dispenserUrl.startsWith("https://") && playPkgs.isNotEmpty()) {
+                val prevPlay = PwxConfig.lastPlayApps(context)
+                val missing = playPkgs.filter { !prevPlay.contains(it) }
+                if (missing.isNotEmpty()) {
+                    val results = PlayStoreInstaller.installPackages(context, missing, dispenserUrl)
+                    val succeeded = results.filter { it.ok }.map { it.packageName }.toSet()
+                    PwxConfig.setLastPlayApps(context, (prevPlay.intersect(playPkgs.toSet())) + succeeded)
+                }
             }
         }
 
-        // Silent OTA Agent Self-Update
-        val updateUrl = policy.optString("agentUpdateUrl", "").trim()
-        val updateVer = policy.optInt("agentUpdateVersionCode", 0)
-        if (updateUrl.startsWith("https://") && updateVer > 0) {
-            selfUpdateAgentIfNeeded(context, updateUrl, updateVer, force = false)
+        // Silent OTA Agent Self-Update (skipped when an explicit UPDATE_AGENT command is queued in the same sync)
+        if (!skipAutoOta) {
+            val updateUrl = policy.optString("agentUpdateUrl", "").trim()
+            val updateVer = policy.optInt("agentUpdateVersionCode", 0)
+            if (updateUrl.startsWith("https://") && updateVer > 0) {
+                selfUpdateAgentIfNeeded(context, updateUrl, updateVer, force = false)
+            }
         }
     }
 
@@ -511,35 +523,86 @@ object PwxPolicyEnforcer {
         }
     }
 
-    private const val OTA_RETRY_COOLDOWN_MS = 60L * 60L * 1000L // 1 hour
+    private const val OTA_RETRY_COOLDOWN_MS = 10L * 60L * 1000L // 10 minutes
+    private const val MAX_HTTPS_REDIRECTS = 6
+
+    private fun openHttpsFollowingRedirects(initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (true) {
+            if (!currentUrl.startsWith("https://")) {
+                throw IllegalArgumentException("Refusing non-HTTPS redirect")
+            }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 45000
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", "PWX-Global-MDM-Agent/2.0")
+                setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                conn.disconnect()
+                if (loc.isEmpty() || redirects >= MAX_HTTPS_REDIRECTS) {
+                    throw IllegalStateException("Redirect failed (HTTP $code)")
+                }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects++
+                continue
+            }
+            return conn
+        }
+    }
 
     fun installApks(
         context: Context,
         urls: JSONArray?,
-        expectedPackageName: String? = null
-    ): Set<String> {
+        expectedPackageName: String? = null,
+        targetVersionCode: Int = 0
+    ): Set<String> = synchronized(installLock) {
         val succeeded = mutableSetOf<String>()
-        if (urls == null) return succeeded
+        if (urls == null) return@synchronized succeeded
         val installer = context.packageManager.packageInstaller
+        val versionLabel = if (targetVersionCode > 0) "v$targetVersionCode" else "update"
+
         for (i in 0 until urls.length()) {
             val apkUrl = urls.optString(i, "").trim()
             if (!apkUrl.startsWith("https://")) continue
             val isSelf = expectedPackageName == context.packageName
-            val tmpFile = java.io.File(context.cacheDir, "pwx_dl_$i.apk")
+            val tmpFile = java.io.File(context.cacheDir, "pwx_dl_${System.currentTimeMillis()}_$i.apk")
+            var conn: HttpURLConnection? = null
+            var createdSessionId = -1
             try {
-                // Download & verify real APK header (PK\x03\x04) before opening PackageInstaller session
-                val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 90000
-                    instanceFollowRedirects = true
-                }
+                // Download with explicit HTTPS redirects & verify real APK header (PK\x03\x04)
+                conn = openHttpsFollowingRedirects(apkUrl)
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    if (isSelf) PwxConfig.setLastUpdateStatus(context, "Download failed: HTTP $code")
+                    if (isSelf) PwxConfig.setLastUpdateStatus(context, "Download failed ($versionLabel): HTTP $code")
                     continue
                 }
+                val totalBytes = conn.contentLengthLong
+                var downloaded = 0L
+                var lastPct = -1
                 conn.inputStream.use { input ->
-                    tmpFile.outputStream().use { out -> input.copyTo(out) }
+                    tmpFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            if (isSelf && totalBytes > 0) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct >= lastPct + 20 || pct == 100) {
+                                    lastPct = pct
+                                    PwxConfig.setLastUpdateStatus(context, "Downloading $versionLabel ($pct%)...")
+                                }
+                            }
+                        }
+                    }
                 }
                 if (tmpFile.length() < 10240) {
                     if (isSelf) PwxConfig.setLastUpdateStatus(context, "Download too small (${tmpFile.length()} bytes)")
@@ -552,6 +615,7 @@ object PwxPolicyEnforcer {
                     continue
                 }
 
+                if (isSelf) PwxConfig.setLastUpdateStatus(context, "Installing $versionLabel silently...")
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 if (!expectedPackageName.isNullOrBlank()) {
                     params.setAppPackageName(expectedPackageName)
@@ -559,8 +623,8 @@ object PwxPolicyEnforcer {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
-                val sessionId = installer.createSession(params)
-                installer.openSession(sessionId).use { session ->
+                createdSessionId = installer.createSession(params)
+                installer.openSession(createdSessionId).use { session ->
                     tmpFile.inputStream().use { input ->
                         session.openWrite("pwx_$i.apk", 0, tmpFile.length()).use { out ->
                             input.copyTo(out)
@@ -572,23 +636,30 @@ object PwxPolicyEnforcer {
                     }
                     val pi = PendingIntent.getBroadcast(
                         context,
-                        sessionId,
+                        createdSessionId,
                         statusIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                     )
                     session.commit(pi.intentSender)
+                    createdSessionId = -1
                 }
-                if (isSelf) PwxConfig.setLastUpdateStatus(context, "Installing update silently...")
                 succeeded.add(apkUrl)
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (createdSessionId != -1) {
+                    runCatching { installer.abandonSession(createdSessionId) }
+                }
                 if (isSelf) {
-                    PwxConfig.setLastUpdateStatus(context, "Update error: ${e.message ?: "unknown"}")
+                    PwxConfig.setLastUpdateStatus(
+                        context,
+                        "Update error ($versionLabel): ${t.javaClass.simpleName}: ${t.message ?: "unknown"}"
+                    )
                 }
             } finally {
+                runCatching { conn?.disconnect() }
                 runCatching { tmpFile.delete() }
             }
         }
-        return succeeded
+        succeeded
     }
 
     fun selfUpdateAgentIfNeeded(context: Context, updateUrl: String, targetVersionCode: Int, force: Boolean) {
@@ -598,14 +669,19 @@ object PwxPolicyEnforcer {
         val now = System.currentTimeMillis()
         val lastVer = PwxConfig.lastUpdateAttemptVersion(context)
         val lastMs = PwxConfig.lastUpdateAttemptMs(context)
-        // Allow retry after cooldown if a previous attempt failed (never permanently lock out OTA)
+        // Allow retry after 10 min cooldown if a previous attempt failed/stalled (never permanently lock out OTA)
         if (!force && lastVer == targetVersionCode && now - lastMs < OTA_RETRY_COOLDOWN_MS) {
             return
         }
         PwxConfig.setLastUpdateAttempt(context, targetVersionCode, now)
         PwxConfig.setLastUpdateStatus(context, "Downloading v$targetVersionCode...")
         val arr = JSONArray().apply { put(updateUrl) }
-        installApks(context, arr, expectedPackageName = context.packageName)
+        installApks(
+            context,
+            arr,
+            expectedPackageName = context.packageName,
+            targetVersionCode = targetVersionCode
+        )
     }
 
     fun executeCommand(
@@ -640,10 +716,43 @@ object PwxPolicyEnforcer {
             "INSTALL_PLAY_APPS" -> {
                 val dispenser = policy?.optString("auroraDispenserUrl", "")?.trim().orEmpty()
                 val pkgs = jsonArrayToList(policy?.optJSONArray("playStoreAppPackages"))
-                if (dispenser.startsWith("https://") && pkgs.isNotEmpty()) {
-                    val res = PlayStoreInstaller.installPackages(context, pkgs, dispenser)
-                    val ok = res.filter { it.ok }.map { it.packageName }.toSet()
-                    if (ok.isNotEmpty()) PwxConfig.setLastPlayApps(context, PwxConfig.lastPlayApps(context) + ok)
+                val steps = JSONArray()
+                if (!dispenser.startsWith("https://") || pkgs.isEmpty()) {
+                    val err = if (!dispenser.startsWith("https://")) {
+                        "No HTTPS Aurora dispenser URL saved in policy."
+                    } else {
+                        "No package names listed under Aurora / Play Package Names."
+                    }
+                    PwxConfig.setLastPlayStatus(context, err)
+                    steps.put(JSONObject().apply {
+                        put("index", 0)
+                        put("action", "INSTALL_PLAY_APPS")
+                        put("status", "error")
+                        put("message", err)
+                    })
+                    return JSONObject().apply {
+                        put("scriptId", "aurora_install")
+                        put("scriptName", "Aurora gplayapi Install")
+                        put("ok", false)
+                        put("steps", steps)
+                    }
+                }
+                val res = PlayStoreInstaller.installPackages(context, pkgs, dispenser)
+                val ok = res.filter { it.ok }.map { it.packageName }.toSet()
+                if (ok.isNotEmpty()) PwxConfig.setLastPlayApps(context, PwxConfig.lastPlayApps(context) + ok)
+                res.forEachIndexed { idx, r ->
+                    steps.put(JSONObject().apply {
+                        put("index", idx)
+                        put("action", "installPlayApp(${r.packageName})")
+                        put("status", if (r.ok) "ok" else "error")
+                        put("message", r.message)
+                    })
+                }
+                return JSONObject().apply {
+                    put("scriptId", "aurora_install")
+                    put("scriptName", "Aurora gplayapi Install")
+                    put("ok", res.isNotEmpty() && res.all { it.ok })
+                    put("steps", steps)
                 }
             }
             "ENABLE_SYSTEM_APP" -> {
