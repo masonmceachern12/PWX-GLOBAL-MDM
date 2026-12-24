@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import com.aurora.gplayapi.DeviceManager
 import com.aurora.gplayapi.data.models.File
 import com.aurora.gplayapi.helpers.AppDetailsHelper
 import com.aurora.gplayapi.helpers.AuthHelper
@@ -13,6 +14,8 @@ import com.aurora.gplayapi.helpers.PurchaseHelper
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.Properties
 
 /**
  * Installs apps via Aurora OSS gplayapi 3.4.2 using a user-configured HTTPS token dispenser
@@ -87,13 +90,18 @@ object PlayStoreInstaller {
 
         PwxConfig.setLastPlayStatus(context, "Authenticating with Google Play...")
         val authData = try {
+            val deviceProps = loadDeviceProperties(context)
             AuthHelper.build(
                 email = email,
                 token = aasToken,
-                tokenType = AuthHelper.Token.AAS
+                tokenType = AuthHelper.Token.AAS,
+                isAnonymous = false,
+                properties = deviceProps,
+                locale = Locale.getDefault()
             )
         } catch (t: Throwable) {
-            val msg = "Play auth failed: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+            val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
+            val msg = "Play auth failed: ${t.javaClass.simpleName}: $detail"
             PwxConfig.setLastPlayStatus(context, msg)
             return@synchronized cleanPackages.map { InstallResult(it, false, msg) }
         }
@@ -140,6 +148,20 @@ object PlayStoreInstaller {
         }
         PwxConfig.setLastPlayStatus(context, summary)
         results
+    }
+
+    private fun loadDeviceProperties(context: Context): Properties {
+        val candidates = listOf("gplayapi_px_7a", "gplayapi_px_5a", "gplayapi_sm_s24u", "gplayapi_px_3a")
+        for (rawName in candidates) {
+            val resId = context.resources.getIdentifier(rawName, "raw", context.packageName)
+            if (resId != 0) {
+                val props = Properties()
+                context.resources.openRawResource(resId).use { props.load(it) }
+                if (props.isNotEmpty()) return props
+            }
+        }
+        return DeviceManager.loadProperties("px_7a.properties")
+            ?: throw IllegalStateException("Could not load gplayapi_px_7a device properties from res/raw.")
     }
 
     private fun isSameOrigin(targetUrl: String, serverUrl: String): Boolean {
