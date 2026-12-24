@@ -3,6 +3,9 @@
   "name": "pwx-global-md",
   "main": "worker/index.ts",
   "compatibility_date": "2025-05-01",
+  "build": {
+    "command": "npm run build"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
