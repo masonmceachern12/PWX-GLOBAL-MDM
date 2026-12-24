@@ -15,6 +15,8 @@ export interface MdmCheckinRecord {
   batteryPct: number | null;
   ipAddress: string;
   lastCheckInIso: string;
+  agentVersionCode?: number | null;
+  lastUpdateStatus?: string;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -153,6 +155,13 @@ export function recordMdmCheckin(
       ? Math.max(0, Math.min(100, Math.round(rawBattery)))
       : null;
 
+  const rawAgentVer = Number(body.agentVersionCode);
+  const agentVersionCode =
+    Number.isFinite(rawAgentVer) && rawAgentVer > 0
+      ? Math.min(2000000000, Math.round(rawAgentVer))
+      : null;
+  const lastUpdateStatus = safeText(body.lastUpdateStatus, '', 220);
+
   const record: MdmCheckinRecord = {
     deviceId,
     ownerId,
@@ -166,6 +175,8 @@ export function recordMdmCheckin(
     batteryPct,
     ipAddress: safeText(body.ipAddress || requestIp, '—', 45),
     lastCheckInIso: new Date().toISOString(),
+    ...(agentVersionCode !== null ? { agentVersionCode } : {}),
+    ...(lastUpdateStatus ? { lastUpdateStatus } : {}),
   };
 
   checkinStore.set(`${ownerId}::${deviceId}`, record);

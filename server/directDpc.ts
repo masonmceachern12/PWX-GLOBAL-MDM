@@ -10,12 +10,19 @@ export type DirectDpcCommandType =
   | 'REFRESH_POLICY'
   | 'SET_WALLPAPER'
   | 'INSTALL_APKS'
+  | 'INSTALL_PLAY_APPS'
+  | 'HIDE_PLAY_STORE'
+  | 'SHOW_PLAY_STORE'
+  | 'ENABLE_SYSTEM_APP'
+  | 'CLEAR_APP_DATA'
+  | 'BUGREPORT'
+  | 'RUN_SCRIPT'
   | 'UPDATE_AGENT';
 
 export interface DirectDpcPolicy {
   ownerId: string;
   updatedAtIso: string;
-  // Passcode & Security
+  // Passcode & Lock Screen
   passwordQuality:
     | 'PASSWORD_QUALITY_UNSPECIFIED'
     | 'NUMERIC'
@@ -26,12 +33,27 @@ export interface DirectDpcPolicy {
   minPasswordLength: number;
   maximumFailedPasswordsForWipe: number;
   maximumTimeToLockSeconds: number;
+  passwordExpirationTimeoutDays: number;
+  passwordHistoryLength: number;
   blockUnknownSources: boolean;
   alwaysOnVpnPackage: string;
   alwaysOnVpnLockdown: boolean;
-  // Hardware & System Restrictions
+  keyguardDisabled: boolean;
+  keyguardDisableSecureCamera: boolean;
+  keyguardDisableSecureNotifications: boolean;
+  keyguardDisableUnredactedNotifications: boolean;
+  keyguardDisableTrustAgents: boolean;
+  keyguardDisableFingerprint: boolean;
+  keyguardDisableFace: boolean;
+  keyguardDisableIris: boolean;
+  keyguardDisableBiometrics: boolean;
+  keyguardDisableRemoteInput: boolean;
+  keyguardDisableWidgets: boolean;
+  keyguardDisableShortcuts: boolean;
+  // Core Hardware & System Restrictions
   cameraDisabled: boolean;
   usbFileTransferDisabled: boolean;
+  usbDataSignalingDisabled: boolean;
   debuggingFeaturesAllowed: boolean;
   screenCaptureDisabled: boolean;
   setWallpaperDisabled: boolean;
@@ -39,6 +61,7 @@ export interface DirectDpcPolicy {
   installAppsDisabled: boolean;
   uninstallAppsDisabled: boolean;
   bluetoothDisabled: boolean;
+  bluetoothContactSharingDisabled: boolean;
   wifiConfigDisabled: boolean;
   tetheringConfigDisabled: boolean;
   mountPhysicalMediaDisabled: boolean;
@@ -47,34 +70,128 @@ export interface DirectDpcPolicy {
   smsDisabled: boolean;
   outgoingCallsDisabled: boolean;
   adjustVolumeDisabled: boolean;
+  masterVolumeMuted: boolean;
   addUserDisabled: boolean;
   removeUserDisabled: boolean;
   modifyAccountsDisabled: boolean;
   statusBarDisabled: boolean;
+  // Extended UserManager Restrictions
+  disallowConfigCredentials: boolean;
+  disallowConfigDateTime: boolean;
+  disallowConfigLocale: boolean;
+  disallowConfigMobileNetworks: boolean;
+  disallowConfigVpn: boolean;
+  disallowDataRoaming: boolean;
+  disallowAirplaneMode: boolean;
+  disallowCellular2g: boolean;
+  disallowUltraWidebandRadio: boolean;
+  disallowShareLocation: boolean;
+  disallowCameraToggle: boolean;
+  disallowMicrophoneToggle: boolean;
+  disallowPrinting: boolean;
+  disallowNetworkReset: boolean;
+  disallowCrossProfileCopyPaste: boolean;
+  disallowFun: boolean;
+  disallowAutofill: boolean;
+  disallowContentCapture: boolean;
+  disallowContentSuggestions: boolean;
+  disallowAmbientDisplay: boolean;
+  disallowUnifiedPassword: boolean;
+  disallowSystemErrorDialogs: boolean;
+  disallowCreateWindows: boolean;
+  // Enterprise Security, Logging, Time & Radio
+  networkLoggingEnabled: boolean;
+  securityLoggingEnabled: boolean;
+  backupServiceEnabled: boolean;
+  commonCriteriaModeEnabled: boolean;
+  crossProfileCallerIdDisabled: boolean;
+  autoTimeEnabled: boolean;
+  autoTimeZoneEnabled: boolean;
+  preferredTimeZone: string;
+  wifiMinimumSecurityLevel: number;
+  mtePolicy: number;
   locationMode:
     | 'LOCATION_MODE_UNSPECIFIED'
     | 'LOCATION_ENFORCED'
     | 'LOCATION_DISABLED'
     | 'LOCATION_USER_CHOICE';
+  permissionPolicy:
+    | 'PERMISSION_POLICY_PROMPT'
+    | 'PERMISSION_POLICY_AUTO_GRANT'
+    | 'PERMISSION_POLICY_AUTO_DENY';
   // Updates & Power
   systemUpdateType:
     | 'SYSTEM_UPDATE_TYPE_UNSPECIFIED'
     | 'AUTOMATIC'
     | 'WINDOWED'
     | 'POSTPONE';
+  systemUpdateWindowStartMin: number;
+  systemUpdateWindowEndMin: number;
   stayOnPluggedIn: boolean;
-  // Wallpaper, Kiosk, Apps & Messages
+  // Google Play Store (UI hidden, GMS/Workspace active) & Aurora gplayapi
+  hideGooglePlayStore: boolean;
+  auroraDispenserUrl: string;
+  playStoreAppPackages: string[];
+  // Wallpaper, Kiosk, Apps & Managed Configs
   wallpaperUrl: string;
   kioskPackageName: string;
   kioskDisablePowerMenu: boolean;
   kioskDisableStatusBar: boolean;
+  kioskEnableHome: boolean;
+  kioskEnableOverview: boolean;
+  kioskEnableNotifications: boolean;
+  kioskEnableKeyguard: boolean;
   blockedPackages: string[];
+  suspendedPackages: string[];
+  userControlDisabledPackages: string[];
+  keepUninstalledPackages: string[];
   silentInstallApkUrls: string[];
+  managedAppConfigs: Record<string, Record<string, unknown>>;
+  // Organization Branding & Lock Messages
+  organizationName: string;
+  organizationColor: string;
   lockScreenMessage: string;
   shortSupportMessage: string;
-  // Silent OTA Agent Self-Update (no re-enrollment needed)
+  longSupportMessage: string;
+  // Silent OTA Agent Self-Update
   agentUpdateUrl: string;
   agentUpdateVersionCode: number;
+}
+
+export interface DirectDpcScriptAction {
+  action: string;
+  params?: Record<string, unknown>;
+}
+
+export interface DirectDpcScript {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  targetScope: 'all' | 'device';
+  targetDeviceId: string;
+  actions: DirectDpcScriptAction[];
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface DirectDpcScriptLogStep {
+  index: number;
+  action: string;
+  status: 'ok' | 'error';
+  message: string;
+}
+
+export interface DirectDpcScriptLog {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  scriptId: string;
+  scriptName: string;
+  ok: boolean;
+  steps: DirectDpcScriptLogStep[];
+  reportedAtIso: string;
 }
 
 export interface DirectDpcCommand {
@@ -82,6 +199,7 @@ export interface DirectDpcCommand {
   ownerId: string;
   deviceId: string;
   type: DirectDpcCommandType;
+  payload?: Record<string, unknown>;
   status: 'queued' | 'delivered';
   createdAtIso: string;
   deliveredAtIso?: string;
@@ -105,22 +223,92 @@ export const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
   'REFRESH_POLICY',
   'SET_WALLPAPER',
   'INSTALL_APKS',
+  'INSTALL_PLAY_APPS',
+  'HIDE_PLAY_STORE',
+  'SHOW_PLAY_STORE',
+  'ENABLE_SYSTEM_APP',
+  'CLEAR_APP_DATA',
+  'BUGREPORT',
+  'RUN_SCRIPT',
   'UPDATE_AGENT',
+]);
+
+export const ALLOWED_DPM_SCRIPT_ACTIONS = new Set<string>([
+  'setUserRestriction',
+  'clearUserRestriction',
+  'setApplicationHidden',
+  'hidePlayStore',
+  'setPackagesSuspended',
+  'setUserControlDisabledPackages',
+  'setKeepUninstalledPackages',
+  'setUninstallBlocked',
+  'setApplicationRestrictions',
+  'setGlobalSetting',
+  'setSecureSetting',
+  'setSystemSetting',
+  'setPermissionPolicy',
+  'setPermissionGrantState',
+  'setCameraDisabled',
+  'setScreenCaptureDisabled',
+  'setStatusBarDisabled',
+  'setMasterVolumeMuted',
+  'setKeyguardDisabled',
+  'setKeyguardDisabledFeatures',
+  'setMaximumTimeToLock',
+  'setMaximumFailedPasswordsForWipe',
+  'setPasswordMinimumLength',
+  'setRequiredPasswordComplexity',
+  'setLockTaskPackages',
+  'setLockTaskFeatures',
+  'setAlwaysOnVpnPackage',
+  'setAccountManagementDisabled',
+  'setAutoTimeEnabled',
+  'setAutoTimeZoneEnabled',
+  'setTimeZone',
+  'setLocationEnabled',
+  'setUsbDataSignalingEnabled',
+  'setNetworkLoggingEnabled',
+  'setSecurityLoggingEnabled',
+  'setBackupServiceEnabled',
+  'setCommonCriteriaModeEnabled',
+  'setOrganizationName',
+  'setOrganizationColor',
+  'setDeviceOwnerLockScreenInfo',
+  'setShortSupportMessage',
+  'setLongSupportMessage',
+  'setSystemUpdatePolicy',
+  'setWifiMinimumSecurityLevel',
+  'setMtePolicy',
+  'setWallpaper',
+  'installApk',
+  'installPlayApp',
+  'enableSystemApp',
+  'clearApplicationUserData',
+  'lockNow',
+  'reboot',
+  'requestBugreport',
+  'wipeData',
 ]);
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const POLICIES_PATH = path.join(DATA_DIR, 'direct-dpc-policies.json');
 const COMMANDS_PATH = path.join(DATA_DIR, 'direct-dpc-commands.json');
+const SCRIPTS_PATH = path.join(DATA_DIR, 'direct-dpc-scripts.json');
+const SCRIPT_LOGS_PATH = path.join(DATA_DIR, 'direct-dpc-script-logs.json');
 const HOSTED_APK_DIR = path.join(DATA_DIR, 'hosted-dpc');
 const HOSTED_APK_META_PATH = path.join(DATA_DIR, 'hosted-dpc-meta.json');
 const DPC_UPLOAD_SECRET_PATH = path.join(DATA_DIR, 'dpc-upload-secret.key');
 
 let loadedPolicies = false;
 let loadedCommands = false;
+let loadedScripts = false;
+let loadedScriptLogs = false;
 let loadedApks = false;
 let cachedUploadSecret: Buffer | null = null;
 const policyStore = new Map<string, DirectDpcPolicy>();
 const commandStore: DirectDpcCommand[] = [];
+const scriptStore: DirectDpcScript[] = [];
+const scriptLogStore: DirectDpcScriptLog[] = [];
 const apkMetaByOwner = new Map<string, HostedDpcApkMeta>();
 const apkOwnerByPublicId = new Map<string, string>();
 
@@ -154,9 +342,7 @@ function persistPolicies(): void {
   try {
     ensureDataDir();
     const obj: Record<string, DirectDpcPolicy> = {};
-    for (const [k, v] of policyStore.entries()) {
-      obj[k] = v;
-    }
+    for (const [k, v] of policyStore.entries()) obj[k] = v;
     fs.writeFileSync(POLICIES_PATH, JSON.stringify(obj, null, 2), 'utf8');
   } catch {
     // Best-effort persistence
@@ -191,6 +377,62 @@ function persistCommands(): void {
   }
 }
 
+function loadScriptsOnce(): void {
+  if (loadedScripts) return;
+  loadedScripts = true;
+  try {
+    if (fs.existsSync(SCRIPTS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SCRIPTS_PATH, 'utf8')) as DirectDpcScript[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(-200)) {
+          if (item && typeof item.id === 'string' && typeof item.ownerId === 'string') {
+            scriptStore.push(item);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file
+  }
+}
+
+function persistScripts(): void {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(SCRIPTS_PATH, JSON.stringify(scriptStore.slice(-200), null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
+function loadScriptLogsOnce(): void {
+  if (loadedScriptLogs) return;
+  loadedScriptLogs = true;
+  try {
+    if (fs.existsSync(SCRIPT_LOGS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SCRIPT_LOGS_PATH, 'utf8')) as DirectDpcScriptLog[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(-300)) {
+          if (item && typeof item.id === 'string' && typeof item.ownerId === 'string') {
+            scriptLogStore.push(item);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file
+  }
+}
+
+function persistScriptLogs(): void {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(SCRIPT_LOGS_PATH, JSON.stringify(scriptLogStore.slice(-300), null, 2), 'utf8');
+  } catch {
+    // Best-effort persistence
+  }
+}
+
 function sanitizeHttpsUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -210,9 +452,36 @@ function sanitizePackageName(raw: unknown): string {
   return /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,148}$/.test(trimmed) ? trimmed : '';
 }
 
+function sanitizePackageList(raw: unknown, max = 100): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(new Set(raw.map((p) => sanitizePackageName(p)).filter(Boolean))).slice(0, max);
+}
+
 function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLen);
+}
+
+function sanitizeHexColor(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const t = raw.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(t) ? t.toLowerCase() : '';
+}
+
+function sanitizeManagedConfigs(raw: unknown): Record<string, Record<string, unknown>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, Record<string, unknown>> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 30) break;
+    const pkg = sanitizePackageName(k);
+    if (!pkg || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const serialized = JSON.stringify(v);
+    if (serialized.length > 8192) continue;
+    out[pkg] = JSON.parse(serialized) as Record<string, unknown>;
+    count += 1;
+  }
+  return out;
 }
 
 const VALID_PASSWORD_QUALITIES = new Set<DirectDpcPolicy['passwordQuality']>([
@@ -231,6 +500,12 @@ const VALID_LOCATION_MODES = new Set<DirectDpcPolicy['locationMode']>([
   'LOCATION_USER_CHOICE',
 ]);
 
+const VALID_PERMISSION_POLICIES = new Set<DirectDpcPolicy['permissionPolicy']>([
+  'PERMISSION_POLICY_PROMPT',
+  'PERMISSION_POLICY_AUTO_GRANT',
+  'PERMISSION_POLICY_AUTO_DENY',
+]);
+
 const VALID_UPDATE_TYPES = new Set<DirectDpcPolicy['systemUpdateType']>([
   'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
   'AUTOMATIC',
@@ -246,11 +521,26 @@ export function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     minPasswordLength: 6,
     maximumFailedPasswordsForWipe: 0,
     maximumTimeToLockSeconds: 0,
+    passwordExpirationTimeoutDays: 0,
+    passwordHistoryLength: 0,
     blockUnknownSources: true,
     alwaysOnVpnPackage: '',
     alwaysOnVpnLockdown: false,
+    keyguardDisabled: false,
+    keyguardDisableSecureCamera: false,
+    keyguardDisableSecureNotifications: false,
+    keyguardDisableUnredactedNotifications: false,
+    keyguardDisableTrustAgents: false,
+    keyguardDisableFingerprint: false,
+    keyguardDisableFace: false,
+    keyguardDisableIris: false,
+    keyguardDisableBiometrics: false,
+    keyguardDisableRemoteInput: false,
+    keyguardDisableWidgets: false,
+    keyguardDisableShortcuts: false,
     cameraDisabled: false,
     usbFileTransferDisabled: false,
+    usbDataSignalingDisabled: false,
     debuggingFeaturesAllowed: false,
     screenCaptureDisabled: false,
     setWallpaperDisabled: false,
@@ -258,6 +548,7 @@ export function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     installAppsDisabled: false,
     uninstallAppsDisabled: false,
     bluetoothDisabled: false,
+    bluetoothContactSharingDisabled: false,
     wifiConfigDisabled: false,
     tetheringConfigDisabled: false,
     mountPhysicalMediaDisabled: false,
@@ -266,21 +557,72 @@ export function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     smsDisabled: false,
     outgoingCallsDisabled: false,
     adjustVolumeDisabled: false,
+    masterVolumeMuted: false,
     addUserDisabled: false,
     removeUserDisabled: false,
     modifyAccountsDisabled: false,
     statusBarDisabled: false,
+    disallowConfigCredentials: false,
+    disallowConfigDateTime: false,
+    disallowConfigLocale: false,
+    disallowConfigMobileNetworks: false,
+    disallowConfigVpn: false,
+    disallowDataRoaming: false,
+    disallowAirplaneMode: false,
+    disallowCellular2g: false,
+    disallowUltraWidebandRadio: false,
+    disallowShareLocation: false,
+    disallowCameraToggle: false,
+    disallowMicrophoneToggle: false,
+    disallowPrinting: false,
+    disallowNetworkReset: false,
+    disallowCrossProfileCopyPaste: false,
+    disallowFun: false,
+    disallowAutofill: false,
+    disallowContentCapture: false,
+    disallowContentSuggestions: false,
+    disallowAmbientDisplay: false,
+    disallowUnifiedPassword: false,
+    disallowSystemErrorDialogs: false,
+    disallowCreateWindows: false,
+    networkLoggingEnabled: false,
+    securityLoggingEnabled: false,
+    backupServiceEnabled: true,
+    commonCriteriaModeEnabled: false,
+    crossProfileCallerIdDisabled: false,
+    autoTimeEnabled: true,
+    autoTimeZoneEnabled: true,
+    preferredTimeZone: '',
+    wifiMinimumSecurityLevel: 0,
+    mtePolicy: 0,
     locationMode: 'LOCATION_MODE_UNSPECIFIED',
+    permissionPolicy: 'PERMISSION_POLICY_PROMPT',
     systemUpdateType: 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
+    systemUpdateWindowStartMin: 120,
+    systemUpdateWindowEndMin: 300,
     stayOnPluggedIn: false,
+    hideGooglePlayStore: false,
+    auroraDispenserUrl: '',
+    playStoreAppPackages: [],
     wallpaperUrl: '',
     kioskPackageName: '',
     kioskDisablePowerMenu: false,
     kioskDisableStatusBar: false,
+    kioskEnableHome: false,
+    kioskEnableOverview: false,
+    kioskEnableNotifications: false,
+    kioskEnableKeyguard: false,
     blockedPackages: [],
+    suspendedPackages: [],
+    userControlDisabledPackages: [],
+    keepUninstalledPackages: [],
     silentInstallApkUrls: [],
+    managedAppConfigs: {},
+    organizationName: '',
+    organizationColor: '',
     lockScreenMessage: '',
     shortSupportMessage: '',
+    longSupportMessage: '',
     agentUpdateUrl: '',
     agentUpdateVersionCode: 0,
   };
@@ -297,48 +639,54 @@ export function getDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
   };
 }
 
+function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
 export function saveDirectDpcPolicy(
   ownerId: string,
   input: Record<string, unknown>
 ): DirectDpcPolicy {
   loadPoliciesOnce();
-  const minLen = Number(input.minPasswordLength);
-  const maxFail = Number(input.maximumFailedPasswordsForWipe);
-  const maxLockSec = Number(input.maximumTimeToLockSeconds);
-  const agentVer = Number(input.agentUpdateVersionCode);
   const rawQuality = String(input.passwordQuality || 'NUMERIC_COMPLEX') as DirectDpcPolicy['passwordQuality'];
   const rawLoc = String(input.locationMode || 'LOCATION_MODE_UNSPECIFIED') as DirectDpcPolicy['locationMode'];
+  const rawPerm = String(input.permissionPolicy || 'PERMISSION_POLICY_PROMPT') as DirectDpcPolicy['permissionPolicy'];
   const rawUpdate = String(input.systemUpdateType || 'SYSTEM_UPDATE_TYPE_UNSPECIFIED') as DirectDpcPolicy['systemUpdateType'];
 
   const apkUrlsRaw = Array.isArray(input.silentInstallApkUrls) ? input.silentInstallApkUrls : [];
   const silentInstallApkUrls = apkUrlsRaw
     .map((u) => sanitizeHttpsUrl(u))
     .filter(Boolean)
-    .slice(0, 20);
-
-  const blockedRaw = Array.isArray(input.blockedPackages) ? input.blockedPackages : [];
-  const blockedPackages = Array.from(
-    new Set(blockedRaw.map((p) => sanitizePackageName(p)).filter(Boolean))
-  ).slice(0, 100);
+    .slice(0, 30);
 
   const policy: DirectDpcPolicy = {
     ownerId,
     updatedAtIso: new Date().toISOString(),
     passwordQuality: VALID_PASSWORD_QUALITIES.has(rawQuality) ? rawQuality : 'NUMERIC_COMPLEX',
-    minPasswordLength: Number.isFinite(minLen)
-      ? Math.max(4, Math.min(16, Math.round(minLen)))
-      : 6,
-    maximumFailedPasswordsForWipe: Number.isFinite(maxFail)
-      ? Math.max(0, Math.min(100, Math.round(maxFail)))
-      : 0,
-    maximumTimeToLockSeconds: Number.isFinite(maxLockSec)
-      ? Math.max(0, Math.min(86400, Math.round(maxLockSec)))
-      : 0,
+    minPasswordLength: clampInt(input.minPasswordLength, 4, 16, 6),
+    maximumFailedPasswordsForWipe: clampInt(input.maximumFailedPasswordsForWipe, 0, 100, 0),
+    maximumTimeToLockSeconds: clampInt(input.maximumTimeToLockSeconds, 0, 86400, 0),
+    passwordExpirationTimeoutDays: clampInt(input.passwordExpirationTimeoutDays, 0, 3650, 0),
+    passwordHistoryLength: clampInt(input.passwordHistoryLength, 0, 100, 0),
     blockUnknownSources: input.blockUnknownSources !== false,
     alwaysOnVpnPackage: sanitizePackageName(input.alwaysOnVpnPackage),
     alwaysOnVpnLockdown: Boolean(input.alwaysOnVpnLockdown),
+    keyguardDisabled: Boolean(input.keyguardDisabled),
+    keyguardDisableSecureCamera: Boolean(input.keyguardDisableSecureCamera),
+    keyguardDisableSecureNotifications: Boolean(input.keyguardDisableSecureNotifications),
+    keyguardDisableUnredactedNotifications: Boolean(input.keyguardDisableUnredactedNotifications),
+    keyguardDisableTrustAgents: Boolean(input.keyguardDisableTrustAgents),
+    keyguardDisableFingerprint: Boolean(input.keyguardDisableFingerprint),
+    keyguardDisableFace: Boolean(input.keyguardDisableFace),
+    keyguardDisableIris: Boolean(input.keyguardDisableIris),
+    keyguardDisableBiometrics: Boolean(input.keyguardDisableBiometrics),
+    keyguardDisableRemoteInput: Boolean(input.keyguardDisableRemoteInput),
+    keyguardDisableWidgets: Boolean(input.keyguardDisableWidgets),
+    keyguardDisableShortcuts: Boolean(input.keyguardDisableShortcuts),
     cameraDisabled: Boolean(input.cameraDisabled),
     usbFileTransferDisabled: Boolean(input.usbFileTransferDisabled),
+    usbDataSignalingDisabled: Boolean(input.usbDataSignalingDisabled),
     debuggingFeaturesAllowed: Boolean(input.debuggingFeaturesAllowed),
     screenCaptureDisabled: Boolean(input.screenCaptureDisabled),
     setWallpaperDisabled: Boolean(input.setWallpaperDisabled),
@@ -346,6 +694,7 @@ export function saveDirectDpcPolicy(
     installAppsDisabled: Boolean(input.installAppsDisabled),
     uninstallAppsDisabled: Boolean(input.uninstallAppsDisabled),
     bluetoothDisabled: Boolean(input.bluetoothDisabled),
+    bluetoothContactSharingDisabled: Boolean(input.bluetoothContactSharingDisabled),
     wifiConfigDisabled: Boolean(input.wifiConfigDisabled),
     tetheringConfigDisabled: Boolean(input.tetheringConfigDisabled ?? input.tetheringDisabled),
     mountPhysicalMediaDisabled: Boolean(input.mountPhysicalMediaDisabled),
@@ -354,27 +703,74 @@ export function saveDirectDpcPolicy(
     smsDisabled: Boolean(input.smsDisabled),
     outgoingCallsDisabled: Boolean(input.outgoingCallsDisabled),
     adjustVolumeDisabled: Boolean(input.adjustVolumeDisabled),
+    masterVolumeMuted: Boolean(input.masterVolumeMuted),
     addUserDisabled: Boolean(input.addUserDisabled),
     removeUserDisabled: Boolean(input.removeUserDisabled),
     modifyAccountsDisabled: Boolean(input.modifyAccountsDisabled),
     statusBarDisabled: Boolean(input.statusBarDisabled),
+    disallowConfigCredentials: Boolean(input.disallowConfigCredentials),
+    disallowConfigDateTime: Boolean(input.disallowConfigDateTime),
+    disallowConfigLocale: Boolean(input.disallowConfigLocale),
+    disallowConfigMobileNetworks: Boolean(input.disallowConfigMobileNetworks),
+    disallowConfigVpn: Boolean(input.disallowConfigVpn),
+    disallowDataRoaming: Boolean(input.disallowDataRoaming),
+    disallowAirplaneMode: Boolean(input.disallowAirplaneMode),
+    disallowCellular2g: Boolean(input.disallowCellular2g),
+    disallowUltraWidebandRadio: Boolean(input.disallowUltraWidebandRadio),
+    disallowShareLocation: Boolean(input.disallowShareLocation),
+    disallowCameraToggle: Boolean(input.disallowCameraToggle),
+    disallowMicrophoneToggle: Boolean(input.disallowMicrophoneToggle),
+    disallowPrinting: Boolean(input.disallowPrinting),
+    disallowNetworkReset: Boolean(input.disallowNetworkReset),
+    disallowCrossProfileCopyPaste: Boolean(input.disallowCrossProfileCopyPaste),
+    disallowFun: Boolean(input.disallowFun),
+    disallowAutofill: Boolean(input.disallowAutofill),
+    disallowContentCapture: Boolean(input.disallowContentCapture),
+    disallowContentSuggestions: Boolean(input.disallowContentSuggestions),
+    disallowAmbientDisplay: Boolean(input.disallowAmbientDisplay),
+    disallowUnifiedPassword: Boolean(input.disallowUnifiedPassword),
+    disallowSystemErrorDialogs: Boolean(input.disallowSystemErrorDialogs),
+    disallowCreateWindows: Boolean(input.disallowCreateWindows),
+    networkLoggingEnabled: Boolean(input.networkLoggingEnabled),
+    securityLoggingEnabled: Boolean(input.securityLoggingEnabled),
+    backupServiceEnabled: input.backupServiceEnabled !== false,
+    commonCriteriaModeEnabled: Boolean(input.commonCriteriaModeEnabled),
+    crossProfileCallerIdDisabled: Boolean(input.crossProfileCallerIdDisabled),
+    autoTimeEnabled: input.autoTimeEnabled !== false,
+    autoTimeZoneEnabled: input.autoTimeZoneEnabled !== false,
+    preferredTimeZone: sanitizeText(input.preferredTimeZone, 64),
+    wifiMinimumSecurityLevel: clampInt(input.wifiMinimumSecurityLevel, 0, 3, 0),
+    mtePolicy: clampInt(input.mtePolicy, 0, 2, 0),
     locationMode: VALID_LOCATION_MODES.has(rawLoc) ? rawLoc : 'LOCATION_MODE_UNSPECIFIED',
-    systemUpdateType: VALID_UPDATE_TYPES.has(rawUpdate)
-      ? rawUpdate
-      : 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
+    permissionPolicy: VALID_PERMISSION_POLICIES.has(rawPerm) ? rawPerm : 'PERMISSION_POLICY_PROMPT',
+    systemUpdateType: VALID_UPDATE_TYPES.has(rawUpdate) ? rawUpdate : 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
+    systemUpdateWindowStartMin: clampInt(input.systemUpdateWindowStartMin, 0, 1439, 120),
+    systemUpdateWindowEndMin: clampInt(input.systemUpdateWindowEndMin, 0, 1439, 300),
     stayOnPluggedIn: Boolean(input.stayOnPluggedIn),
+    hideGooglePlayStore: Boolean(input.hideGooglePlayStore),
+    auroraDispenserUrl: sanitizeHttpsUrl(input.auroraDispenserUrl),
+    playStoreAppPackages: sanitizePackageList(input.playStoreAppPackages, 100),
     wallpaperUrl: sanitizeHttpsUrl(input.wallpaperUrl),
     kioskPackageName: sanitizePackageName(input.kioskPackageName),
     kioskDisablePowerMenu: Boolean(input.kioskDisablePowerMenu),
     kioskDisableStatusBar: Boolean(input.kioskDisableStatusBar),
-    blockedPackages,
+    kioskEnableHome: Boolean(input.kioskEnableHome),
+    kioskEnableOverview: Boolean(input.kioskEnableOverview),
+    kioskEnableNotifications: Boolean(input.kioskEnableNotifications),
+    kioskEnableKeyguard: Boolean(input.kioskEnableKeyguard),
+    blockedPackages: sanitizePackageList(input.blockedPackages, 150),
+    suspendedPackages: sanitizePackageList(input.suspendedPackages, 100),
+    userControlDisabledPackages: sanitizePackageList(input.userControlDisabledPackages, 100),
+    keepUninstalledPackages: sanitizePackageList(input.keepUninstalledPackages, 100),
     silentInstallApkUrls,
+    managedAppConfigs: sanitizeManagedConfigs(input.managedAppConfigs),
+    organizationName: sanitizeText(input.organizationName, 80),
+    organizationColor: sanitizeHexColor(input.organizationColor),
     lockScreenMessage: sanitizeText(input.lockScreenMessage, 240),
     shortSupportMessage: sanitizeText(input.shortSupportMessage, 200),
+    longSupportMessage: sanitizeText(input.longSupportMessage, 1000),
     agentUpdateUrl: sanitizeHttpsUrl(input.agentUpdateUrl),
-    agentUpdateVersionCode: Number.isFinite(agentVer)
-      ? Math.max(0, Math.min(2000000000, Math.round(agentVer)))
-      : 0,
+    agentUpdateVersionCode: clampInt(input.agentUpdateVersionCode, 0, 2000000000, 0),
   };
 
   policyStore.set(ownerId, policy);
@@ -382,10 +778,169 @@ export function saveDirectDpcPolicy(
   return policy;
 }
 
+// ============================================================================
+// Custom DevicePolicyManager Script Engine (Strict Allowlist DSL)
+// ============================================================================
+
+export function validateScriptActions(raw: unknown): DirectDpcScriptAction[] {
+  if (!Array.isArray(raw)) {
+    throw new Error('Script actions must be a JSON array.');
+  }
+  if (raw.length === 0 || raw.length > 50) {
+    throw new Error('Script must contain between 1 and 50 actions.');
+  }
+  const validated: DirectDpcScriptAction[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`Action #${i + 1} must be an object.`);
+    }
+    const obj = item as Record<string, unknown>;
+    const action = typeof obj.action === 'string' ? obj.action.trim() : '';
+    if (!ALLOWED_DPM_SCRIPT_ACTIONS.has(action)) {
+      throw new Error(`Action #${i + 1} ("${action || 'empty'}") is not an allowlisted DevicePolicyManager API.`);
+    }
+    const rawParams = obj.params;
+    let params: Record<string, unknown> = {};
+    if (rawParams !== undefined) {
+      if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) {
+        throw new Error(`Action #${i + 1} params must be an object.`);
+      }
+      const serialized = JSON.stringify(rawParams);
+      if (serialized.length > 8192) {
+        throw new Error(`Action #${i + 1} params exceed 8 KB limit.`);
+      }
+      params = JSON.parse(serialized) as Record<string, unknown>;
+      // Sanity-check URL params when present
+      if (typeof params.url === 'string' && params.url.trim() && !sanitizeHttpsUrl(params.url)) {
+        throw new Error(`Action #${i + 1} url must start with https://.`);
+      }
+      if (typeof params.dispenserUrl === 'string' && params.dispenserUrl.trim() && !sanitizeHttpsUrl(params.dispenserUrl)) {
+        throw new Error(`Action #${i + 1} dispenserUrl must start with https://.`);
+      }
+    }
+    validated.push({ action, params });
+  }
+  return validated;
+}
+
+export function listDirectDpcScripts(ownerId: string): DirectDpcScript[] {
+  loadScriptsOnce();
+  return scriptStore.filter((s) => s.ownerId === ownerId).slice().reverse();
+}
+
+export function saveDirectDpcScript(
+  ownerId: string,
+  input: Record<string, unknown>
+): DirectDpcScript {
+  loadScriptsOnce();
+  const name = sanitizeText(input.name, 80);
+  if (!name) throw new Error('Script name is required.');
+  const description = sanitizeText(input.description, 240);
+  const actions = validateScriptActions(input.actions);
+  const targetScope = input.targetScope === 'device' ? 'device' : 'all';
+  const targetDeviceId =
+    targetScope === 'device'
+      ? sanitizeText(input.targetDeviceId, 96).replace(/[^a-zA-Z0-9._:-]/g, '')
+      : '';
+  if (targetScope === 'device' && targetDeviceId.length < 3) {
+    throw new Error('Select a target deviceId when targetScope is "device".');
+  }
+  const now = new Date().toISOString();
+  const existingId = typeof input.id === 'string' ? input.id.trim() : '';
+  const existingIdx = existingId
+    ? scriptStore.findIndex((s) => s.id === existingId && s.ownerId === ownerId)
+    : -1;
+
+  const script: DirectDpcScript = {
+    id: existingIdx >= 0 ? scriptStore[existingIdx].id : crypto.randomUUID(),
+    ownerId,
+    name,
+    description,
+    enabled: input.enabled !== false,
+    targetScope,
+    targetDeviceId,
+    actions,
+    createdAtIso: existingIdx >= 0 ? scriptStore[existingIdx].createdAtIso : now,
+    updatedAtIso: now,
+  };
+
+  if (existingIdx >= 0) {
+    scriptStore[existingIdx] = script;
+  } else {
+    scriptStore.push(script);
+    if (scriptStore.length > 200) {
+      scriptStore.splice(0, scriptStore.length - 200);
+    }
+  }
+  persistScripts();
+  return script;
+}
+
+export function deleteDirectDpcScript(ownerId: string, scriptId: string): boolean {
+  loadScriptsOnce();
+  const idx = scriptStore.findIndex((s) => s.id === scriptId && s.ownerId === ownerId);
+  if (idx < 0) return false;
+  scriptStore.splice(idx, 1);
+  persistScripts();
+  return true;
+}
+
+export function recordDirectDpcScriptLogs(
+  ownerId: string,
+  deviceId: string,
+  rawLogs: unknown
+): number {
+  loadScriptLogsOnce();
+  const cleanDevice = deviceId.trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 96);
+  if (!cleanDevice || !Array.isArray(rawLogs)) return 0;
+  const now = new Date().toISOString();
+  let added = 0;
+  for (const item of rawLogs.slice(0, 25)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
+    const steps: DirectDpcScriptLogStep[] = rawSteps.slice(0, 50).map((s, idx) => {
+      const so = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+      return {
+        index: Number.isFinite(Number(so.index)) ? Number(so.index) : idx,
+        action: sanitizeText(so.action, 64),
+        status: so.status === 'ok' ? 'ok' : 'error',
+        message: sanitizeText(so.message, 300),
+      };
+    });
+    scriptLogStore.push({
+      id: crypto.randomUUID(),
+      ownerId,
+      deviceId: cleanDevice,
+      scriptId: sanitizeText(obj.scriptId, 80),
+      scriptName: sanitizeText(obj.scriptName, 80) || 'DPM Script',
+      ok: Boolean(obj.ok),
+      steps,
+      reportedAtIso: now,
+    });
+    added += 1;
+  }
+  if (scriptLogStore.length > 300) {
+    scriptLogStore.splice(0, scriptLogStore.length - 300);
+  }
+  if (added > 0) persistScriptLogs();
+  return added;
+}
+
+export function listDirectDpcScriptLogs(ownerId: string): DirectDpcScriptLog[] {
+  loadScriptLogsOnce();
+  return scriptLogStore
+    .filter((l) => l.ownerId === ownerId)
+    .slice(-60)
+    .reverse();
+}
+
 export function enqueueDirectDpcCommand(
   ownerId: string,
   deviceId: string,
-  type: DirectDpcCommandType
+  type: DirectDpcCommandType,
+  payload?: Record<string, unknown>
 ): DirectDpcCommand {
   loadCommandsOnce();
   const cleanDevice = deviceId.trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 96);
@@ -395,11 +950,22 @@ export function enqueueDirectDpcCommand(
   if (!ALLOWED_DIRECT_DPC_COMMANDS.has(type)) {
     throw new Error('Unsupported DPC command type.');
   }
+  let cleanPayload: Record<string, unknown> | undefined;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const tmp: Record<string, unknown> = {};
+    if (typeof payload.scriptId === 'string') tmp.scriptId = sanitizeText(payload.scriptId, 80);
+    if (typeof payload.packageName === 'string') {
+      const pkg = sanitizePackageName(payload.packageName);
+      if (pkg) tmp.packageName = pkg;
+    }
+    if (Object.keys(tmp).length > 0) cleanPayload = tmp;
+  }
   const cmd: DirectDpcCommand = {
     id: crypto.randomUUID(),
     ownerId,
     deviceId: cleanDevice,
     type,
+    ...(cleanPayload ? { payload: cleanPayload } : {}),
     status: 'queued',
     createdAtIso: new Date().toISOString(),
   };
@@ -415,7 +981,7 @@ export function listDirectDpcCommands(ownerId: string): DirectDpcCommand[] {
   loadCommandsOnce();
   return commandStore
     .filter((c) => c.ownerId === ownerId)
-    .slice(-50)
+    .slice(-60)
     .reverse();
 }
 
@@ -435,6 +1001,10 @@ export function popDirectDpcCommands(ownerId: string, deviceId: string): DirectD
   }
   return delivered;
 }
+
+// ============================================================================
+// Hosted APK & Upload Token Helpers
+// ============================================================================
 
 function getUploadSecret(): Buffer {
   if (cachedUploadSecret) return cachedUploadSecret;
@@ -516,9 +1086,7 @@ function persistApkMeta(): void {
   try {
     ensureDataDir();
     const obj: Record<string, HostedDpcApkMeta> = {};
-    for (const [k, v] of apkMetaByOwner.entries()) {
-      obj[k] = v;
-    }
+    for (const [k, v] of apkMetaByOwner.entries()) obj[k] = v;
     fs.writeFileSync(HOSTED_APK_META_PATH, JSON.stringify(obj, null, 2), 'utf8');
   } catch {
     // Best-effort persistence
@@ -557,7 +1125,6 @@ export function saveHostedDpcApk(
   if (apkBuffer.length > 80 * 1024 * 1024) {
     throw new Error('APK file exceeds the 80 MB hosting limit.');
   }
-  // Every Android .apk is a ZIP archive starting with PK\x03\x04
   if (
     apkBuffer[0] !== 0x50 ||
     apkBuffer[1] !== 0x4b ||
@@ -573,7 +1140,6 @@ export function saveHostedDpcApk(
   }
 
   const prev = apkMetaByOwner.get(ownerId);
-  // Reuse publicId so existing QR codes / OTA links stay stable on re-upload
   const publicId =
     prev && /^[a-f0-9]{24}$/.test(prev.publicId)
       ? prev.publicId
@@ -585,10 +1151,11 @@ export function saveHostedDpcApk(
   const signatureChecksum = /^[A-Za-z0-9_-]{32,128}$/.test(cleanSig) ? cleanSig : '';
   const ver = Number(options?.versionCode);
   const versionCode = Number.isFinite(ver) && ver > 0 ? Math.min(2000000000, Math.round(ver)) : 0;
-  const originalName = sanitizeText(options?.originalName || 'pwx-global-mdm-agent.apk', 120) || 'pwx-global-mdm-agent.apk';
+  const originalName =
+    sanitizeText(options?.originalName || 'pwx-global-mdm-agent.apk', 120) ||
+    'pwx-global-mdm-agent.apk';
 
-  const filePath = apkDiskPath(publicId);
-  fs.writeFileSync(filePath, apkBuffer);
+  fs.writeFileSync(apkDiskPath(publicId), apkBuffer);
 
   const meta: HostedDpcApkMeta = {
     ownerId,
@@ -606,7 +1173,9 @@ export function saveHostedDpcApk(
   return { ...meta };
 }
 
-export function resolveHostedDpcApkFile(publicId: string): { filePath: string; meta: HostedDpcApkMeta } | null {
+export function resolveHostedDpcApkFile(
+  publicId: string
+): { filePath: string; meta: HostedDpcApkMeta } | null {
   loadApksOnce();
   if (!/^[a-f0-9]{24}$/.test(publicId)) return null;
   const ownerId = apkOwnerByPublicId.get(publicId);
@@ -624,9 +1193,7 @@ export function deleteHostedDpcApk(ownerId: string): boolean {
   if (!meta) return false;
   try {
     const filePath = apkDiskPath(meta.publicId);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   } catch {
     // Ignore unlink failure
   }
@@ -636,12 +1203,31 @@ export function deleteHostedDpcApk(ownerId: string): boolean {
   return true;
 }
 
+// ============================================================================
+// Downloadable Android DPC Zip (Reads directly from /android-dpc/ single source)
+// ============================================================================
+
 function escapeKotlinString(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/\$/g, '\\$')
     .replace(/\r?\n/g, ' ');
+}
+
+function collectFilesRecursively(baseDir: string, currentDir: string, out: Record<string, string>): void {
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === 'build' || entry.name === '.gradle' || entry.name === '.idea') continue;
+    const fullPath = path.resolve(currentDir, entry.name);
+    if (!fullPath.startsWith(baseDir + path.sep)) continue;
+    if (entry.isDirectory()) {
+      collectFilesRecursively(baseDir, fullPath, out);
+    } else if (entry.isFile()) {
+      const rel = path.relative(baseDir, fullPath).replace(/\\/g, '/');
+      out[rel] = fs.readFileSync(fullPath, 'utf8');
+    }
+  }
 }
 
 export function buildDirectDpcAgentZip(serverOrigin: string, checkinToken: string): Buffer {
@@ -652,1012 +1238,29 @@ export function buildDirectDpcAgentZip(serverOrigin: string, checkinToken: strin
   const ktOrigin = escapeKotlinString(cleanOrigin);
   const ktToken = escapeKotlinString(checkinToken.trim());
 
-  const files: Record<string, string> = {
-    'settings.gradle.kts': `pluginManagement {
-    repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-    }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-rootProject.name = "PwxGlobalMdmAgent"
-include(":app")
-`,
-    'build.gradle.kts': `plugins {
-    id("com.android.application") version "8.5.2" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-}
-`,
-    'gradle.properties': `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-android.useAndroidX=true
-kotlin.code.style=official
-android.nonTransitiveRClass=true
-`,
-    'app/build.gradle.kts': `plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
-
-android {
-    namespace = "com.pwxglobal.mdmagent"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "com.pwxglobal.mdmagent"
-        minSdk = 26
-        targetSdk = 34
-        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = "1.0.\${System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1}"
-    }
-
-    val ksPath = System.getenv("KEYSTORE_PATH")
-    val ksPass = System.getenv("KEYSTORE_PASSWORD")
-    val keyAliasName = System.getenv("KEY_ALIAS")
-    val keyPass = System.getenv("KEY_PASSWORD")
-    val hasReleaseKeystore = !ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasName.isNullOrBlank() && !keyPass.isNullOrBlank()
-
-    signingConfigs {
-        if (hasReleaseKeystore) {
-            create("release") {
-                storeFile = file(ksPath!!)
-                storePassword = ksPass
-                keyAlias = keyAliasName
-                keyPassword = keyPass
-            }
-        }
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            if (hasReleaseKeystore) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-        }
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-}
-
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-}
-`,
-    'app/src/main/AndroidManifest.xml': `<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SET_WALLPAPER" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <application
-        android:allowBackup="false"
-        android:testOnly="false"
-        android:label="@string/app_name"
-        android:networkSecurityConfig="@xml/network_security_config"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <activity
-            android:name=".ProvisioningModeActivity"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <intent-filter>
-                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <activity
-            android:name=".PolicyComplianceActivity"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <intent-filter>
-                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <receiver
-            android:name=".PwxDeviceAdminReceiver"
-            android:exported="true"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
-            </intent-filter>
-        </receiver>
-
-        <receiver
-            android:name=".PwxBootReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-    </application>
-</manifest>
-`,
-    'app/src/main/res/values/strings.xml': `<resources>
-    <string name="app_name">PWX Global MDM Agent</string>
-</resources>
-`,
-    'app/src/main/res/xml/device_admin.xml': `<device-admin>
-    <uses-policies>
-        <limit-password />
-        <watch-login />
-        <reset-password />
-        <force-lock />
-        <wipe-data />
-        <expire-password />
-        <encrypted-storage />
-        <disable-camera />
-    </uses-policies>
-</device-admin>
-`,
-    'app/src/main/res/xml/network_security_config.xml': `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-</network-security-config>
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PwxConfig.kt': `package com.pwxglobal.mdmagent
-
-import android.content.Context
-
-object PwxConfig {
-    private const val PREFS = "pwx_mdm_prefs"
-    private const val KEY_SERVER_URL = "server_url"
-    private const val KEY_CHECKIN_TOKEN = "checkin_token"
-    private const val KEY_LAST_WALLPAPER = "last_wallpaper_url"
-    private const val KEY_LAST_SYNC = "last_sync_iso"
-    private const val KEY_LAST_BLOCKED = "last_blocked_packages"
-    private const val KEY_LAST_APKS = "last_installed_apks"
-    private const val KEY_LAST_UPDATE_ATTEMPT = "last_update_attempt_ver"
-
-    const val DEFAULT_SERVER_URL = "${ktOrigin}"
-    const val DEFAULT_CHECKIN_TOKEN = "${ktToken}"
-
-    fun saveProvisioning(context: Context, serverUrl: String?, token: String?) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (!serverUrl.isNullOrBlank()) prefs.putString(KEY_SERVER_URL, serverUrl.trim().trimEnd('/'))
-        if (!token.isNullOrBlank()) prefs.putString(KEY_CHECKIN_TOKEN, token.trim())
-        prefs.apply()
-    }
-
-    fun serverUrl(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
-    }
-
-    fun checkinToken(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_CHECKIN_TOKEN, DEFAULT_CHECKIN_TOKEN) ?: DEFAULT_CHECKIN_TOKEN
-    }
-
-    fun lastWallpaper(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_WALLPAPER, "") ?: ""
-
-    fun setLastWallpaper(context: Context, url: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LAST_WALLPAPER, url).apply()
-    }
-
-    fun lastSync(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_SYNC, "Never") ?: "Never"
-
-    fun setLastSync(context: Context, iso: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LAST_SYNC, iso).apply()
-    }
-
-    fun lastBlocked(context: Context): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_LAST_BLOCKED, emptySet())?.toSet() ?: emptySet()
-
-    fun setLastBlocked(context: Context, pkgs: Set<String>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putStringSet(KEY_LAST_BLOCKED, pkgs.toSet()).apply()
-    }
-
-    fun lastInstalledApks(context: Context): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_LAST_APKS, emptySet())?.toSet() ?: emptySet()
-
-    fun setLastInstalledApks(context: Context, urls: Set<String>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putStringSet(KEY_LAST_APKS, urls.toSet()).apply()
-    }
-
-    fun lastUpdateAttemptVersion(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_LAST_UPDATE_ATTEMPT, 0)
-
-    fun setLastUpdateAttemptVersion(context: Context, ver: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_LAST_UPDATE_ATTEMPT, ver).apply()
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PwxDeviceAdminReceiver.kt': `package com.pwxglobal.mdmagent
-
-import android.app.admin.DeviceAdminReceiver
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.os.PersistableBundle
-
-class PwxDeviceAdminReceiver : DeviceAdminReceiver() {
-    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
-        super.onProfileProvisioningComplete(context, intent)
-        val extras = intent.getParcelableExtra<PersistableBundle>(
-            DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE
-        )
-        if (extras != null) {
-            PwxConfig.saveProvisioning(
-                context,
-                extras.getString("server_url"),
-                extras.getString("checkin_token")
-            )
-        }
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = componentName(context)
-        try {
-            dpm.setProfileName(admin, "PWX Global Managed Device")
-            dpm.setProfileEnabled(admin)
-        } catch (_: Exception) {}
-        PwxSyncWorker.schedulePeriodic(context)
-        PwxSyncWorker.runNow(context)
-    }
-
-    override fun onEnabled(context: Context, intent: Intent) {
-        super.onEnabled(context, intent)
-        PwxSyncWorker.schedulePeriodic(context)
-        PwxSyncWorker.runNow(context)
-    }
-
-    companion object {
-        fun componentName(context: Context): ComponentName =
-            ComponentName(context, PwxDeviceAdminReceiver::class.java)
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PwxBootReceiver.kt': `package com.pwxglobal.mdmagent
-
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-
-class PwxBootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        PwxSyncWorker.schedulePeriodic(context)
-        PwxSyncWorker.runNow(context)
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PwxPolicyEnforcer.kt': `package com.pwxglobal.mdmagent
-
-import android.app.PendingIntent
-import android.app.WallpaperManager
-import android.app.admin.DevicePolicyManager
-import android.app.admin.SystemUpdatePolicy
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.graphics.BitmapFactory
-import android.os.Build
-import android.os.UserManager
-import android.provider.Settings
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-
-object PwxPolicyEnforcer {
-    fun applyPolicy(context: Context, policy: JSONObject, forceWallpaper: Boolean = false) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = PwxDeviceAdminReceiver.componentName(context)
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
-
-        fun toggleRestriction(key: String, disabled: Boolean) {
-            try {
-                if (disabled) dpm.addUserRestriction(admin, key)
-                else dpm.clearUserRestriction(admin, key)
-            } catch (_: Exception) {}
-        }
-
-        // Passcode, Wipe Attempts & Lock Timeout
-        try {
-            dpm.setCameraDisabled(admin, policy.optBoolean("cameraDisabled", false))
-            dpm.setScreenCaptureDisabled(admin, policy.optBoolean("screenCaptureDisabled", false))
-            val minLen = policy.optInt("minPasswordLength", 6).coerceIn(4, 16)
-            val quality = policy.optString("passwordQuality", "NUMERIC_COMPLEX")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val complexity = when (quality) {
-                    "COMPLEX", "ALPHANUMERIC" -> DevicePolicyManager.PASSWORD_COMPLEXITY_HIGH
-                    "NUMERIC_COMPLEX", "ALPHABETIC" -> DevicePolicyManager.PASSWORD_COMPLEXITY_MEDIUM
-                    "NUMERIC" -> DevicePolicyManager.PASSWORD_COMPLEXITY_LOW
-                    else -> when {
-                        minLen >= 8 -> DevicePolicyManager.PASSWORD_COMPLEXITY_HIGH
-                        minLen >= 6 -> DevicePolicyManager.PASSWORD_COMPLEXITY_MEDIUM
-                        else -> DevicePolicyManager.PASSWORD_COMPLEXITY_LOW
-                    }
-                }
-                dpm.setRequiredPasswordComplexity(complexity)
-            } else {
-                @Suppress("DEPRECATION")
-                dpm.setPasswordMinimumLength(admin, minLen)
-                @Suppress("DEPRECATION")
-                val dpmQuality = when (quality) {
-                    "NUMERIC" -> DevicePolicyManager.PASSWORD_QUALITY_NUMERIC
-                    "NUMERIC_COMPLEX" -> DevicePolicyManager.PASSWORD_QUALITY_NUMERIC_COMPLEX
-                    "ALPHABETIC" -> DevicePolicyManager.PASSWORD_QUALITY_ALPHABETIC
-                    "ALPHANUMERIC" -> DevicePolicyManager.PASSWORD_QUALITY_ALPHANUMERIC
-                    "COMPLEX" -> DevicePolicyManager.PASSWORD_QUALITY_COMPLEX
-                    else -> DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED
-                }
-                @Suppress("DEPRECATION")
-                dpm.setPasswordQuality(admin, dpmQuality)
-            }
-
-            val maxFailed = policy.optInt("maximumFailedPasswordsForWipe", 0)
-            dpm.setMaximumFailedPasswordsForWipe(admin, maxFailed.coerceIn(0, 100))
-
-            val maxLockSec = policy.optInt("maximumTimeToLockSeconds", 0)
-            dpm.setMaximumTimeToLock(admin, if (maxLockSec > 0) maxLockSec.toLong() * 1000L else 0L)
-        } catch (_: Exception) {}
-
-        // Hardware & System Restrictions (all 21)
-        toggleRestriction(UserManager.DISALLOW_USB_FILE_TRANSFER, policy.optBoolean("usbFileTransferDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES, !policy.optBoolean("debuggingFeaturesAllowed", false))
-        toggleRestriction(UserManager.DISALLOW_FACTORY_RESET, policy.optBoolean("factoryResetDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_INSTALL_APPS, policy.optBoolean("installAppsDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_UNINSTALL_APPS, policy.optBoolean("uninstallAppsDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_SET_WALLPAPER, policy.optBoolean("setWallpaperDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_BLUETOOTH, policy.optBoolean("bluetoothDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_CONFIG_WIFI, policy.optBoolean("wifiConfigDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_CONFIG_TETHERING, policy.optBoolean("tetheringConfigDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, policy.optBoolean("mountPhysicalMediaDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_SAFE_BOOT, policy.optBoolean("safeBootDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_OUTGOING_BEAM, policy.optBoolean("outgoingBeamDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_SMS, policy.optBoolean("smsDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_OUTGOING_CALLS, policy.optBoolean("outgoingCallsDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_ADJUST_VOLUME, policy.optBoolean("adjustVolumeDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_ADD_USER, policy.optBoolean("addUserDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_REMOVE_USER, policy.optBoolean("removeUserDisabled", false))
-        toggleRestriction(UserManager.DISALLOW_MODIFY_ACCOUNTS, policy.optBoolean("modifyAccountsDisabled", false))
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            toggleRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, policy.optBoolean("blockUnknownSources", true))
-        } else {
-            toggleRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, policy.optBoolean("blockUnknownSources", true))
-        }
-
-        try {
-            dpm.setStatusBarDisabled(admin, policy.optBoolean("statusBarDisabled", false))
-        } catch (_: Exception) {}
-
-        // Location Mode
-        val locMode = policy.optString("locationMode", "LOCATION_MODE_UNSPECIFIED")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                when (locMode) {
-                    "LOCATION_ENFORCED" -> {
-                        dpm.setLocationEnabled(admin, true)
-                        toggleRestriction(UserManager.DISALLOW_CONFIG_LOCATION, true)
-                    }
-                    "LOCATION_DISABLED" -> {
-                        dpm.setLocationEnabled(admin, false)
-                        toggleRestriction(UserManager.DISALLOW_CONFIG_LOCATION, true)
-                    }
-                    "LOCATION_USER_CHOICE" -> toggleRestriction(UserManager.DISALLOW_CONFIG_LOCATION, false)
-                }
-            } catch (_: Exception) {}
-        }
-
-        // Always-On VPN
-        val vpnPkg = policy.optString("alwaysOnVpnPackage", "").trim()
-        val vpnLockdown = policy.optBoolean("alwaysOnVpnLockdown", false)
-        try {
-            if (vpnPkg.isNotEmpty()) {
-                dpm.setAlwaysOnVpnPackage(admin, vpnPkg, vpnLockdown)
-            } else {
-                dpm.setAlwaysOnVpnPackage(admin, null, false)
-            }
-        } catch (_: Exception) {}
-
-        // System Updates & Stay-On Power
-        try {
-            when (policy.optString("systemUpdateType", "SYSTEM_UPDATE_TYPE_UNSPECIFIED")) {
-                "AUTOMATIC" -> dpm.setSystemUpdatePolicy(admin, SystemUpdatePolicy.createAutomaticInstallPolicy())
-                "WINDOWED" -> dpm.setSystemUpdatePolicy(admin, SystemUpdatePolicy.createWindowedInstallPolicy(120, 300))
-                "POSTPONE" -> dpm.setSystemUpdatePolicy(admin, SystemUpdatePolicy.createPostponeInstallPolicy())
-            }
-        } catch (_: Exception) {}
-
-        try {
-            val stayOn = policy.optBoolean("stayOnPluggedIn", false)
-            dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, if (stayOn) "7" else "0")
-        } catch (_: Exception) {}
-
-        // Lock Screen & Support Messages
-        val lockMsg = policy.optString("lockScreenMessage", "")
-        val supportMsg = policy.optString("shortSupportMessage", "")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                dpm.setDeviceOwnerLockScreenInfo(admin, lockMsg.ifBlank { null })
-                dpm.setShortSupportMessage(admin, supportMsg.ifBlank { null })
-            } catch (_: Exception) {}
-        }
-
-        // Kiosk Mode & Features (automatically clears when blanked)
-        val kioskPkg = policy.optString("kioskPackageName", "").trim()
-        try {
-            if (kioskPkg.isNotEmpty()) {
-                dpm.setLockTaskPackages(admin, arrayOf(kioskPkg, context.packageName))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    var features = DevicePolicyManager.LOCK_TASK_FEATURE_NONE
-                    if (!policy.optBoolean("kioskDisablePowerMenu", false)) {
-                        features = features or DevicePolicyManager.LOCK_TASK_FEATURE_GLOBAL_ACTIONS
-                    }
-                    if (!policy.optBoolean("kioskDisableStatusBar", false)) {
-                        features = features or DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO
-                    }
-                    dpm.setLockTaskFeatures(admin, features)
-                }
-            } else {
-                dpm.setLockTaskPackages(admin, emptyArray())
-            }
-        } catch (_: Exception) {}
-
-        // Blocked Apps (hide new ones AND unhide removed ones without re-enrolling)
-        val newBlocked = mutableSetOf<String>()
-        val blocked = policy.optJSONArray("blockedPackages")
-        if (blocked != null) {
-            for (i in 0 until blocked.length()) {
-                val pkg = blocked.optString(i, "").trim()
-                if (pkg.isNotEmpty() && pkg != context.packageName) {
-                    newBlocked.add(pkg)
-                }
-            }
-        }
-        val prevBlocked = PwxConfig.lastBlocked(context)
-        for (pkg in prevBlocked - newBlocked) {
-            try {
-                dpm.setApplicationHidden(admin, pkg, false)
-            } catch (_: Exception) {}
-        }
-        for (pkg in newBlocked) {
-            try {
-                dpm.setApplicationHidden(admin, pkg, true)
-            } catch (_: Exception) {}
-        }
-        PwxConfig.setLastBlocked(context, newBlocked)
-
-        // Custom Wallpaper across ALL Android brands
-        val wallpaperUrl = policy.optString("wallpaperUrl", "").trim()
-        if (wallpaperUrl.startsWith("https://") && (forceWallpaper || wallpaperUrl != PwxConfig.lastWallpaper(context))) {
-            if (applyWallpaperFromUrl(context, wallpaperUrl)) {
-                PwxConfig.setLastWallpaper(context, wallpaperUrl)
-            }
-        }
-
-        // Auto-install newly added silent APK URLs (no re-enrollment needed)
-        val apkUrlsArr = policy.optJSONArray("silentInstallApkUrls")
-        if (apkUrlsArr != null) {
-            val desiredUrls = mutableSetOf<String>()
-            val newUrls = JSONArray()
-            val alreadyInstalled = PwxConfig.lastInstalledApks(context)
-            for (i in 0 until apkUrlsArr.length()) {
-                val u = apkUrlsArr.optString(i, "").trim()
-                if (u.startsWith("https://")) {
-                    desiredUrls.add(u)
-                    if (!alreadyInstalled.contains(u)) {
-                        newUrls.put(u)
-                    }
-                }
-            }
-            if (newUrls.length() > 0) {
-                val okUrls = installApks(context, newUrls)
-                PwxConfig.setLastInstalledApks(context, (alreadyInstalled.intersect(desiredUrls)) + okUrls)
-            } else {
-                PwxConfig.setLastInstalledApks(context, alreadyInstalled.intersect(desiredUrls))
-            }
-        }
-
-        // Silent OTA Agent Self-Update (same signing key + higher versionCode = zero re-enroll)
-        val updateUrl = policy.optString("agentUpdateUrl", "").trim()
-        val updateVer = policy.optInt("agentUpdateVersionCode", 0)
-        if (updateUrl.startsWith("https://") && updateVer > 0) {
-            selfUpdateAgentIfNeeded(context, updateUrl, updateVer, force = false)
-        }
-    }
-
-    fun applyWallpaperFromUrl(context: Context, imageUrl: String): Boolean {
-        return try {
-            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 15000
-                instanceFollowRedirects = true
-            }
-            conn.inputStream.use { stream ->
-                val bitmap = BitmapFactory.decodeStream(stream) ?: return false
-                val wm = WallpaperManager.getInstance(context)
-                wm.setBitmap(bitmap)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_LOCK)
-                }
-                true
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun currentVersionCode(context: Context): Int {
-        return try {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                info.longVersionCode.toInt()
-            } else {
-                @Suppress("DEPRECATION")
-                info.versionCode
-            }
-        } catch (_: Exception) {
-            1
-        }
-    }
-
-    fun installApks(context: Context, urls: JSONArray?): Set<String> {
-        val succeeded = mutableSetOf<String>()
-        if (urls == null) return succeeded
-        val installer = context.packageManager.packageInstaller
-        for (i in 0 until urls.length()) {
-            val apkUrl = urls.optString(i, "").trim()
-            if (!apkUrl.startsWith("https://")) continue
-            try {
-                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                val sessionId = installer.createSession(params)
-                installer.openSession(sessionId).use { session ->
-                    val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10000
-                        readTimeout = 60000
-                        instanceFollowRedirects = true
-                    }
-                    conn.inputStream.use { input ->
-                        session.openWrite("pwx_$i.apk", 0, -1).use { out ->
-                            input.copyTo(out)
-                            session.fsync(out)
-                        }
-                    }
-                    val intent = Intent(context, MainActivity::class.java)
-                    val pi = PendingIntent.getActivity(
-                        context,
-                        sessionId,
-                        intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                    )
-                    session.commit(pi.intentSender)
-                }
-                succeeded.add(apkUrl)
-            } catch (_: Exception) {}
-        }
-        return succeeded
-    }
-
-    fun selfUpdateAgentIfNeeded(context: Context, updateUrl: String, targetVersionCode: Int, force: Boolean) {
-        if (!updateUrl.startsWith("https://")) return
-        val curVer = currentVersionCode(context)
-        if (!force && (targetVersionCode <= curVer || PwxConfig.lastUpdateAttemptVersion(context) == targetVersionCode)) {
-            return
-        }
-        PwxConfig.setLastUpdateAttemptVersion(context, targetVersionCode)
-        val arr = JSONArray().apply { put(updateUrl) }
-        installApks(context, arr)
-    }
-
-    fun executeCommand(context: Context, commandType: String, policy: JSONObject?) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = PwxDeviceAdminReceiver.componentName(context)
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return
-        when (commandType) {
-            "LOCK" -> try { dpm.lockNow() } catch (_: Exception) {}
-            "REBOOT" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                try { dpm.reboot(admin) } catch (_: Exception) {}
-            }
-            "WIPE" -> try { dpm.wipeData(0) } catch (_: Exception) {}
-            "SET_WALLPAPER" -> if (policy != null) applyPolicy(context, policy, forceWallpaper = true)
-            "REFRESH_POLICY" -> if (policy != null) applyPolicy(context, policy, forceWallpaper = false)
-            "INSTALL_APKS" -> {
-                val installed = installApks(context, policy?.optJSONArray("silentInstallApkUrls"))
-                if (installed.isNotEmpty()) {
-                    PwxConfig.setLastInstalledApks(context, PwxConfig.lastInstalledApks(context) + installed)
-                }
-            }
-            "UPDATE_AGENT" -> {
-                val url = policy?.optString("agentUpdateUrl", "")?.trim() ?: ""
-                val ver = policy?.optInt("agentUpdateVersionCode", 0) ?: 0
-                if (url.startsWith("https://")) {
-                    selfUpdateAgentIfNeeded(context, url, ver, force = true)
-                }
-            }
-        }
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PwxSyncWorker.kt': `package com.pwxglobal.mdmagent
-
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
-import android.os.Build
-import android.provider.Settings
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
-import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.time.Instant
-import java.util.concurrent.TimeUnit
-
-class PwxSyncWorker(
-    appContext: Context,
-    params: WorkerParameters
-) : CoroutineWorker(appContext, params) {
-
-    @SuppressLint("HardwareIds")
-    override suspend fun doWork(): Result {
-        val serverUrl = PwxConfig.serverUrl(applicationContext)
-        val token = PwxConfig.checkinToken(applicationContext)
-        if (!serverUrl.startsWith("http") || token.isBlank()) return Result.failure()
-
-        val deviceId = Settings.Secure.getString(
-            applicationContext.contentResolver,
-            Settings.Secure.ANDROID_ID
-        ) ?: "android-device"
-
-        val batteryIntent = applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else JSONObject.NULL
-
-        val body = JSONObject().apply {
-            put("deviceId", deviceId)
-            put("deviceName", "\${Build.MANUFACTURER} \${Build.MODEL}")
-            put("platform", "Android")
-            put("osVersion", "Android \${Build.VERSION.RELEASE} (API \${Build.VERSION.SDK_INT})")
-            put("model", "\${Build.MANUFACTURER} \${Build.MODEL}")
-            put("serialNumber", deviceId)
-            put("diskEncrypted", true)
-            put("passcodeCompliant", true)
-            put("batteryPct", batteryPct)
-            put("agentVersionCode", PwxPolicyEnforcer.currentVersionCode(applicationContext))
-        }
-
-        return try {
-            val conn = (URL("\$serverUrl/api/mdm/dpc/sync").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10000
-                readTimeout = 15000
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer \$token")
-                setRequestProperty("Content-Type", "application/json")
-            }
-            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-            val code = conn.responseCode
-            if (code !in 200..299) return Result.retry()
-
-            val respText = conn.inputStream.bufferedReader().use { it.readText() }
-            val resp = JSONObject(respText)
-            val policy = resp.optJSONObject("policy")
-            if (policy != null) {
-                PwxPolicyEnforcer.applyPolicy(applicationContext, policy)
-            }
-            val commands = resp.optJSONArray("pendingCommands")
-            if (commands != null) {
-                for (i in 0 until commands.length()) {
-                    val cmd = commands.optJSONObject(i) ?: continue
-                    PwxPolicyEnforcer.executeCommand(
-                        applicationContext,
-                        cmd.optString("type", ""),
-                        policy
-                    )
-                }
-            }
-            PwxConfig.setLastSync(applicationContext, Instant.now().toString())
-            Result.success()
-        } catch (_: Exception) {
-            Result.retry()
-        }
-    }
-
-    companion object {
-        private const val PERIODIC_WORK_NAME = "pwx_mdm_periodic_sync"
-
-        fun schedulePeriodic(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val req = PeriodicWorkRequestBuilder<PwxSyncWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(constraints)
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                req
-            )
-        }
-
-        fun runNow(context: Context) {
-            val req = OneTimeWorkRequestBuilder<PwxSyncWorker>().build()
-            WorkManager.getInstance(context).enqueue(req)
-        }
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/MainActivity.kt': `package com.pwxglobal.mdmagent
-
-import android.app.admin.DevicePolicyManager
-import android.content.Context
-import android.os.Bundle
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
-
-class MainActivity : AppCompatActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val isOwner = dpm.isDeviceOwnerApp(packageName)
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 80, 48, 48)
-        }
-        val title = TextView(this).apply {
-            text = "PWX Global MDM Agent"
-            textSize = 22f
-        }
-        val status = TextView(this).apply {
-            text = "Device Owner: \${if (isOwner) "Active" else "Not provisioned"}\\n" +
-                "Agent VersionCode: \${PwxPolicyEnforcer.currentVersionCode(this@MainActivity)}\\n" +
-                "Server: \${PwxConfig.serverUrl(this@MainActivity)}\\n" +
-                "Last Sync: \${PwxConfig.lastSync(this@MainActivity)}"
-            setPadding(0, 24, 0, 32)
-        }
-        val syncBtn = Button(this).apply {
-            text = "Sync Policy Now"
-            setOnClickListener {
-                PwxSyncWorker.runNow(this@MainActivity)
-                status.text = "Sync triggered! Wait a moment and reopen to check status."
-            }
-        }
-        root.addView(title)
-        root.addView(status)
-        root.addView(syncBtn)
-        setContentView(root)
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/ProvisioningModeActivity.kt': `package com.pwxglobal.mdmagent
-
-import android.app.Activity
-import android.app.admin.DevicePolicyManager
-import android.content.Intent
-import android.os.Bundle
-import android.os.PersistableBundle
-
-class ProvisioningModeActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val extras = intent.getParcelableExtra<PersistableBundle>(
-            DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE
-        )
-        if (extras != null) {
-            PwxConfig.saveProvisioning(
-                this,
-                extras.getString("server_url"),
-                extras.getString("checkin_token")
-            )
-        }
-        val reply = Intent().apply {
-            putExtra(
-                DevicePolicyManager.EXTRA_PROVISIONING_MODE,
-                DevicePolicyManager.PROVISIONING_MODE_FULLY_MANAGED_DEVICE
-            )
-        }
-        setResult(Activity.RESULT_OK, reply)
-        finish()
-    }
-}
-`,
-    'app/src/main/java/com/pwxglobal/mdmagent/PolicyComplianceActivity.kt': `package com.pwxglobal.mdmagent
-
-import android.app.Activity
-import android.app.admin.DevicePolicyManager
-import android.content.Context
-import android.os.Bundle
-import android.os.PersistableBundle
-
-class PolicyComplianceActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val extras = intent.getParcelableExtra<PersistableBundle>(
-            DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE
-        )
-        if (extras != null) {
-            PwxConfig.saveProvisioning(
-                this,
-                extras.getString("server_url"),
-                extras.getString("checkin_token")
-            )
-        }
-        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (dpm.isDeviceOwnerApp(packageName)) {
-            PwxSyncWorker.schedulePeriodic(this)
-            PwxSyncWorker.runNow(this)
-        }
-        setResult(Activity.RESULT_OK)
-        finish()
-    }
-}
-`,
-    '.github/workflows/build-apk.yml': `name: Build PWX Global MDM Agent APK
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Accept Android SDK Licenses
-        run: |
-          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          fi
-      - name: Restore Persistent Signing Keystore (optional secrets for OTA updates)
-        id: keystore
-        env:
-          KEYSTORE_BASE64: \${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pwx-release.jks"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Using persistent release keystore (supports silent OTA self-updates without re-enrolling!)."
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "No KEYSTORE_BASE64 secrets set — building debug APK. Add KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD secrets once to enable silent OTA agent upgrades with no re-enrollment."
-          fi
-      - name: Build APK
-        env:
-          VERSION_CODE: \${{ github.run_number }}
-          KEYSTORE_PATH: \${{ runner.temp }}/pwx-release.jks
-          KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ "\${{ steps.keystore.outputs.signed }}" = "true" ]; then
-            gradle assembleRelease --no-daemon --stacktrace
-            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
-          fi
-      - name: Print VersionCode & Provisioning SHA-256 Checksum
-        run: |
-          echo "=== VERSION_CODE ==="
-          echo "\${{ github.run_number }}"
-          echo "=== PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM ==="
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            HEX="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/SHA-256 digest/ {print $2; exit}' | tr -d ':')"
-          else
-            HEX="$(keytool -printcert -jarfile "$APK_PATH" | awk '/SHA256:/ {gsub(":", "", $2); print $2; exit}')"
-          fi
-          echo "$HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '='
-          echo ""
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pwx-global-mdm-agent-apk
-          path: \${{ env.APK_PATH }}
-      - name: Publish Latest Release APK (Direct HTTPS URL)
-        uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main'
-        with:
-          tag_name: latest
-          name: PWX Global MDM Agent (Latest v\${{ github.run_number }})
-          body: "Automated build v\${{ github.run_number }}. Paste the asset URL into PWX Global MDM -> Direct Android MDM -> Agent OTA Update URL."
-          files: \${{ env.APK_PATH }}
-          make_latest: true
-`,
-    'README.md': `# PWX Global Direct Android MDM Agent
-
-Zero Google Cloud quota. Works on every Android 8+ device (Pixel, Samsung, Lenovo, Motorola, etc.) via standard Android Device Owner QR provisioning.
-
-## Quick Build (No Android Studio Needed)
-1. Push this folder to a **GitHub repo** (keep the repo public or host the APK on a public HTTPS URL).
-2. Open **Actions → Build PWX Global MDM Agent APK** (runs automatically on push to \`main\`).
-3. GitHub automatically publishes the built APK to **Releases → \`latest\`** and prints:
-   - **\`VERSION_CODE\`** (auto-increments on every build!)
-   - **\`PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM\`**
-4. Paste the Release APK HTTPS URL and checksum into **PWX Global MDM → Direct Android MDM (No Quota)** to generate your live enrollment QR code.
-
-## Never Re-Enroll Again (Live Policy Sync + Silent OTA Agent Updates)
-- **All Policy Changes Sync Automatically**: Restrictions, password rules, wallpaper, kiosk mode (and clearing kiosk), blocked apps (hide + unhide), and newly added silent APK URLs apply automatically on every 15-minute check-in (or instantly via **Sync**) — no re-enrollment ever.
-- **Silent OTA Self-Updates for New Agent Code**:
-  1. Generate a signing keystore **once** on any computer:
-     \`keytool -genkeypair -v -keystore pwx-release.jks -alias pwx -keyalg RSA -keysize 2048 -validity 10000\`
-  2. Base64-encode it (\`base64 -w0 pwx-release.jks\`) and save 4 GitHub repo secrets: \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, \`KEY_PASSWORD\`.
-  3. Every future GitHub build keeps the **exact same signature** and bumps \`VERSION_CODE\` automatically.
-  4. Paste the new Release APK HTTPS URL + \`VERSION_CODE\` into **Silent Agent OTA Update** in PWX Global MDM — every enrolled phone silently updates itself in the background with zero prompts and zero re-enrollment.
-
-## Enroll Any Android Device as Device Owner
-- **QR Code (Android 8–15)**: Factory-reset the phone, tap the Welcome screen **6 times** to open the QR scanner, and scan your PWX Global QR code.
-- **Or via ADB (no factory reset, if no accounts are signed in yet)**:
-  \`adb install -r app-release.apk\`
-  \`adb shell dpm set-device-owner com.pwxglobal.mdmagent/.PwxDeviceAdminReceiver\`
-- Includes Android 12+ \`GET_PROVISIONING_MODE\` (\`PROVISIONING_MODE_FULLY_MANAGED_DEVICE\`) and \`ADMIN_POLICY_COMPLIANCE\` handlers with \`testOnly="false"\`, so full **Device Owner** provisioning completes cleanly.
-- Syncs directly with **${cleanOrigin}**.
-`,
-  };
-
-  const buffers: Record<string, Buffer> = {};
-  for (const [name, content] of Object.entries(files)) {
-    buffers[name] = Buffer.from(content, 'utf8');
+  const dpcRoot = path.resolve(process.cwd(), 'android-dpc');
+  const files: Record<string, string> = {};
+  if (fs.existsSync(dpcRoot)) {
+    collectFilesRecursively(dpcRoot, dpcRoot, files);
   }
-  return createZipBuffer(buffers);
+
+  // Inject the user's server origin and check-in token only into the downloaded zip copy
+  const configKey = 'app/src/main/java/com/pwxglobal/mdmagent/PwxConfig.kt';
+  if (files[configKey]) {
+    files[configKey] = files[configKey]
+      .replace('const val DEFAULT_SERVER_URL = ""', `const val DEFAULT_SERVER_URL = "${ktOrigin}"`)
+      .replace('const val DEFAULT_CHECKIN_TOKEN = ""', `const val DEFAULT_CHECKIN_TOKEN = "${ktToken}"`);
+  }
+
+  // Include GitHub Actions workflow inside the zip
+  const wfPath = path.resolve(process.cwd(), '.github', 'workflows', 'build-android-dpc.yml');
+  if (fs.existsSync(wfPath)) {
+    files['.github/workflows/build-android-dpc.yml'] = fs.readFileSync(wfPath, 'utf8');
+  }
+
+  const zipEntries: Record<string, Buffer> = {};
+  for (const [entryName, content] of Object.entries(files)) {
+    zipEntries[entryName] = Buffer.from(content, 'utf8');
+  }
+  return createZipBuffer(zipEntries);
 }

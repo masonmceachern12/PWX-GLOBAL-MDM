@@ -22,9 +22,11 @@ class MainActivity : AppCompatActivity() {
             text = "PWX Global MDM Agent"
             textSize = 22f
         }
+        val lastOta = PwxConfig.lastUpdateStatus(this@MainActivity).ifBlank { "No updates applied yet" }
         val status = TextView(this).apply {
             text = "Device Owner: ${if (isOwner) "Active" else "Not provisioned"}\n" +
                 "Agent VersionCode: ${PwxPolicyEnforcer.currentVersionCode(this@MainActivity)}\n" +
+                "Last Update Status: $lastOta\n" +
                 "Server: ${PwxConfig.serverUrl(this@MainActivity)}\n" +
                 "Last Sync: ${PwxConfig.lastSync(this@MainActivity)}"
             setPadding(0, 24, 0, 32)

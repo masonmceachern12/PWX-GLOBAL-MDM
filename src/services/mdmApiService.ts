@@ -973,6 +973,8 @@ export interface MdmCheckinRecord {
   batteryPct: number | null;
   ipAddress: string;
   lastCheckInIso: string;
+  agentVersionCode?: number | null;
+  lastUpdateStatus?: string;
 }
 
 export async function fetchMdmCheckinToken(
@@ -1045,12 +1047,18 @@ export type DirectDpcCommandType =
   | 'REFRESH_POLICY'
   | 'SET_WALLPAPER'
   | 'INSTALL_APKS'
+  | 'INSTALL_PLAY_APPS'
+  | 'HIDE_PLAY_STORE'
+  | 'SHOW_PLAY_STORE'
+  | 'ENABLE_SYSTEM_APP'
+  | 'CLEAR_APP_DATA'
+  | 'BUGREPORT'
+  | 'RUN_SCRIPT'
   | 'UPDATE_AGENT';
 
 export interface DirectDpcPolicy {
   ownerId: string;
   updatedAtIso: string;
-  // Passcode & Security
   passwordQuality:
     | 'PASSWORD_QUALITY_UNSPECIFIED'
     | 'NUMERIC'
@@ -1061,12 +1069,26 @@ export interface DirectDpcPolicy {
   minPasswordLength: number;
   maximumFailedPasswordsForWipe: number;
   maximumTimeToLockSeconds: number;
+  passwordExpirationTimeoutDays: number;
+  passwordHistoryLength: number;
   blockUnknownSources: boolean;
   alwaysOnVpnPackage: string;
   alwaysOnVpnLockdown: boolean;
-  // Hardware & System Restrictions
+  keyguardDisabled: boolean;
+  keyguardDisableSecureCamera: boolean;
+  keyguardDisableSecureNotifications: boolean;
+  keyguardDisableUnredactedNotifications: boolean;
+  keyguardDisableTrustAgents: boolean;
+  keyguardDisableFingerprint: boolean;
+  keyguardDisableFace: boolean;
+  keyguardDisableIris: boolean;
+  keyguardDisableBiometrics: boolean;
+  keyguardDisableRemoteInput: boolean;
+  keyguardDisableWidgets: boolean;
+  keyguardDisableShortcuts: boolean;
   cameraDisabled: boolean;
   usbFileTransferDisabled: boolean;
+  usbDataSignalingDisabled: boolean;
   debuggingFeaturesAllowed: boolean;
   screenCaptureDisabled: boolean;
   setWallpaperDisabled: boolean;
@@ -1074,6 +1096,7 @@ export interface DirectDpcPolicy {
   installAppsDisabled: boolean;
   uninstallAppsDisabled: boolean;
   bluetoothDisabled: boolean;
+  bluetoothContactSharingDisabled: boolean;
   wifiConfigDisabled: boolean;
   tetheringConfigDisabled: boolean;
   mountPhysicalMediaDisabled: boolean;
@@ -1082,33 +1105,121 @@ export interface DirectDpcPolicy {
   smsDisabled: boolean;
   outgoingCallsDisabled: boolean;
   adjustVolumeDisabled: boolean;
+  masterVolumeMuted: boolean;
   addUserDisabled: boolean;
   removeUserDisabled: boolean;
   modifyAccountsDisabled: boolean;
   statusBarDisabled: boolean;
+  disallowConfigCredentials: boolean;
+  disallowConfigDateTime: boolean;
+  disallowConfigLocale: boolean;
+  disallowConfigMobileNetworks: boolean;
+  disallowConfigVpn: boolean;
+  disallowDataRoaming: boolean;
+  disallowAirplaneMode: boolean;
+  disallowCellular2g: boolean;
+  disallowUltraWidebandRadio: boolean;
+  disallowShareLocation: boolean;
+  disallowCameraToggle: boolean;
+  disallowMicrophoneToggle: boolean;
+  disallowPrinting: boolean;
+  disallowNetworkReset: boolean;
+  disallowCrossProfileCopyPaste: boolean;
+  disallowFun: boolean;
+  disallowAutofill: boolean;
+  disallowContentCapture: boolean;
+  disallowContentSuggestions: boolean;
+  disallowAmbientDisplay: boolean;
+  disallowUnifiedPassword: boolean;
+  disallowSystemErrorDialogs: boolean;
+  disallowCreateWindows: boolean;
+  networkLoggingEnabled: boolean;
+  securityLoggingEnabled: boolean;
+  backupServiceEnabled: boolean;
+  commonCriteriaModeEnabled: boolean;
+  crossProfileCallerIdDisabled: boolean;
+  autoTimeEnabled: boolean;
+  autoTimeZoneEnabled: boolean;
+  preferredTimeZone: string;
+  wifiMinimumSecurityLevel: number;
+  mtePolicy: number;
   locationMode:
     | 'LOCATION_MODE_UNSPECIFIED'
     | 'LOCATION_ENFORCED'
     | 'LOCATION_DISABLED'
     | 'LOCATION_USER_CHOICE';
-  // Updates & Power
+  permissionPolicy:
+    | 'PERMISSION_POLICY_PROMPT'
+    | 'PERMISSION_POLICY_AUTO_GRANT'
+    | 'PERMISSION_POLICY_AUTO_DENY';
   systemUpdateType:
     | 'SYSTEM_UPDATE_TYPE_UNSPECIFIED'
     | 'AUTOMATIC'
     | 'WINDOWED'
     | 'POSTPONE';
+  systemUpdateWindowStartMin: number;
+  systemUpdateWindowEndMin: number;
   stayOnPluggedIn: boolean;
-  // Wallpaper, Kiosk, Apps & Messages
+  hideGooglePlayStore: boolean;
+  auroraDispenserUrl: string;
+  playStoreAppPackages: string[];
   wallpaperUrl: string;
   kioskPackageName: string;
   kioskDisablePowerMenu: boolean;
   kioskDisableStatusBar: boolean;
+  kioskEnableHome: boolean;
+  kioskEnableOverview: boolean;
+  kioskEnableNotifications: boolean;
+  kioskEnableKeyguard: boolean;
   blockedPackages: string[];
+  suspendedPackages: string[];
+  userControlDisabledPackages: string[];
+  keepUninstalledPackages: string[];
   silentInstallApkUrls: string[];
+  managedAppConfigs: Record<string, Record<string, unknown>>;
+  organizationName: string;
+  organizationColor: string;
   lockScreenMessage: string;
   shortSupportMessage: string;
+  longSupportMessage: string;
   agentUpdateUrl: string;
   agentUpdateVersionCode: number;
+}
+
+export interface DirectDpcScriptAction {
+  action: string;
+  params?: Record<string, unknown>;
+}
+
+export interface DirectDpcScript {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  targetScope: 'all' | 'device';
+  targetDeviceId: string;
+  actions: DirectDpcScriptAction[];
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface DirectDpcScriptLogStep {
+  index: number;
+  action: string;
+  status: 'ok' | 'error';
+  message: string;
+}
+
+export interface DirectDpcScriptLog {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  scriptId: string;
+  scriptName: string;
+  ok: boolean;
+  steps: DirectDpcScriptLogStep[];
+  reportedAtIso: string;
 }
 
 export interface DirectDpcCommand {
@@ -1116,6 +1227,7 @@ export interface DirectDpcCommand {
   ownerId: string;
   deviceId: string;
   type: DirectDpcCommandType;
+  payload?: Record<string, unknown>;
   status: 'queued' | 'delivered';
   createdAtIso: string;
   deliveredAtIso?: string;
@@ -1174,7 +1286,8 @@ export async function fetchDirectDpcCommands(firebaseIdToken: string): Promise<D
 export async function enqueueDirectDpcCommand(
   firebaseIdToken: string,
   deviceId: string,
-  type: DirectDpcCommandType
+  type: DirectDpcCommandType,
+  payload?: Record<string, unknown>
 ): Promise<DirectDpcCommand> {
   const res = await fetch('/api/mdm/dpc/command', {
     method: 'POST',
@@ -1182,7 +1295,7 @@ export async function enqueueDirectDpcCommand(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${firebaseIdToken}`,
     },
-    body: JSON.stringify({ deviceId, type }),
+    body: JSON.stringify({ deviceId, type, ...(payload ? { payload } : {}) }),
   });
   const body = (await res.json().catch(() => ({}))) as {
     command?: DirectDpcCommand;
@@ -1192,6 +1305,97 @@ export async function enqueueDirectDpcCommand(
     throw new Error(body.error || `Unable to queue command (HTTP ${res.status}).`);
   }
   return body.command;
+}
+
+export async function fetchDirectDpcScripts(firebaseIdToken: string): Promise<{
+  scripts: DirectDpcScript[];
+  logs: DirectDpcScriptLog[];
+  allowedActions: string[];
+}> {
+  const res = await fetch('/api/mdm/dpc/scripts', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    scripts?: DirectDpcScript[];
+    logs?: DirectDpcScriptLog[];
+    allowedActions?: string[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Unable to load DPM scripts (HTTP ${res.status}).`);
+  }
+  return {
+    scripts: Array.isArray(body.scripts) ? body.scripts : [],
+    logs: Array.isArray(body.logs) ? body.logs : [],
+    allowedActions: Array.isArray(body.allowedActions) ? body.allowedActions : [],
+  };
+}
+
+export async function saveDirectDpcScript(
+  firebaseIdToken: string,
+  input: {
+    id?: string;
+    name: string;
+    description: string;
+    enabled: boolean;
+    targetScope: 'all' | 'device';
+    targetDeviceId?: string;
+    actions: DirectDpcScriptAction[];
+  }
+): Promise<DirectDpcScript> {
+  const res = await fetch('/api/mdm/dpc/scripts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    script?: DirectDpcScript;
+    error?: string;
+  };
+  if (!res.ok || !body.script) {
+    throw new Error(body.error || `Unable to save DPM script (HTTP ${res.status}).`);
+  }
+  return body.script;
+}
+
+export async function deleteDirectDpcScript(
+  firebaseIdToken: string,
+  scriptId: string
+): Promise<void> {
+  const res = await fetch(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Unable to delete DPM script (HTTP ${res.status}).`);
+  }
+}
+
+export async function runDirectDpcScript(
+  firebaseIdToken: string,
+  scriptId: string,
+  deviceId?: string
+): Promise<{ queuedCount: number }> {
+  const res = await fetch(`/api/mdm/dpc/scripts/${encodeURIComponent(scriptId)}/run`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify(deviceId ? { deviceId } : {}),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    queuedCount?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Unable to run DPM script (HTTP ${res.status}).`);
+  }
+  return { queuedCount: body.queuedCount ?? 0 };
 }
 
 export async function downloadDirectDpcAgentZip(
@@ -1377,6 +1581,7 @@ export async function syncHostedDpcApkFromGithub(
       String(relJson.name || '').match(/\(v(\d+)\)/i) ||
       String(relJson.tag_name || '').match(/v(\d+)/i);
     const sigMatch = relBody.match(/SIG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
+    const pkgMatch = relBody.match(/PKG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
     return {
       repo: cleanRepo,
       releaseName: relJson.name || relJson.tag_name || 'latest',
@@ -1385,7 +1590,7 @@ export async function syncHostedDpcApkFromGithub(
         ownerId: '',
         publicId: '',
         sizeBytes: apkAsset.size || 0,
-        packageChecksum: '',
+        packageChecksum: pkgMatch ? pkgMatch[1] : '',
         signatureChecksum: sigMatch ? sigMatch[1] : '',
         versionCode: verMatch ? Number(verMatch[1]) : 0,
         originalName: apkAsset.name || 'pwx-global-mdm-agent.apk',

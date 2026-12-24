@@ -9,9 +9,15 @@ object PwxConfig {
     private const val KEY_LAST_WALLPAPER = "last_wallpaper_url"
     private const val KEY_LAST_SYNC = "last_sync_iso"
     private const val KEY_LAST_BLOCKED = "last_blocked_packages"
+    private const val KEY_LAST_SUSPENDED = "last_suspended_packages"
     private const val KEY_LAST_APKS = "last_installed_apks"
+    private const val KEY_LAST_PLAY_APPS = "last_play_apps"
     private const val KEY_LAST_UPDATE_ATTEMPT = "last_update_attempt_ver"
+    private const val KEY_LAST_UPDATE_ATTEMPT_MS = "last_update_attempt_ms"
+    private const val KEY_LAST_UPDATE_STATUS = "last_update_status"
+    private const val KEY_LAST_SCRIPTS = "last_script_versions"
 
+    // Injected via QR PROVISIONING_ADMIN_EXTRAS_BUNDLE — never commit secrets to git
     const val DEFAULT_SERVER_URL = ""
     const val DEFAULT_CHECKIN_TOKEN = ""
 
@@ -55,6 +61,15 @@ object PwxConfig {
             .putStringSet(KEY_LAST_BLOCKED, pkgs.toSet()).apply()
     }
 
+    fun lastSuspended(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_LAST_SUSPENDED, emptySet())?.toSet() ?: emptySet()
+
+    fun setLastSuspended(context: Context, pkgs: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_LAST_SUSPENDED, pkgs.toSet()).apply()
+    }
+
     fun lastInstalledApks(context: Context): Set<String> =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_LAST_APKS, emptySet())?.toSet() ?: emptySet()
@@ -64,11 +79,43 @@ object PwxConfig {
             .putStringSet(KEY_LAST_APKS, urls.toSet()).apply()
     }
 
+    fun lastPlayApps(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_LAST_PLAY_APPS, emptySet())?.toSet() ?: emptySet()
+
+    fun setLastPlayApps(context: Context, pkgs: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_LAST_PLAY_APPS, pkgs.toSet()).apply()
+    }
+
     fun lastUpdateAttemptVersion(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_LAST_UPDATE_ATTEMPT, 0)
 
-    fun setLastUpdateAttemptVersion(context: Context, ver: Int) {
+    fun lastUpdateAttemptMs(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_ATTEMPT_MS, 0L)
+
+    fun setLastUpdateAttempt(context: Context, ver: Int, timestampMs: Long) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_LAST_UPDATE_ATTEMPT, ver).apply()
+            .putInt(KEY_LAST_UPDATE_ATTEMPT, ver)
+            .putLong(KEY_LAST_UPDATE_ATTEMPT_MS, timestampMs)
+            .apply()
+    }
+
+    fun lastUpdateStatus(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_UPDATE_STATUS, "") ?: ""
+
+    fun setLastUpdateStatus(context: Context, status: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_UPDATE_STATUS, status.take(220))
+            .apply()
+    }
+
+    fun lastScriptVersions(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_LAST_SCRIPTS, emptySet())?.toSet() ?: emptySet()
+
+    fun setLastScriptVersions(context: Context, keys: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_LAST_SCRIPTS, keys.toSet()).apply()
     }
 }

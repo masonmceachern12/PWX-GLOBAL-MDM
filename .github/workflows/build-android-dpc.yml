@@ -2,10 +2,13 @@ name: Build PWX Global Android MDM Agent APK
 
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [ pwx-publish ]
   push:
     branches: [ main ]
     paths:
       - 'android-dpc/**'
+      - 'server/directDpc.ts'
       - '.github/workflows/build-android-dpc.yml'
 
 permissions:
@@ -84,19 +87,35 @@ jobs:
           echo "$APK_URL"
           echo "=== VERSION_CODE ==="
           echo "${{ github.run_number }}"
+          echo "=== PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM ==="
+          PKG_HEX="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          PKG_CHECKSUM="$(printf '%s' "$PKG_HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+          echo "$PKG_CHECKSUM"
+          echo "PKG_CHECKSUM=$PKG_CHECKSUM" >> "$GITHUB_ENV"
           echo "=== PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM ==="
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          HEX=""
           if [ -n "$APKSIGNER" ]; then
-            HEX="$("$APKSIGNER" verify --print-certs "$APK_PATH" | awk -F': ' '/SHA-256 digest/ {print $2; exit}' | tr -d ':')"
-          else
-            HEX="$(keytool -printcert -jarfile "$APK_PATH" | awk '/SHA256:/ {gsub(":", "", $2); print $2; exit}')"
+            HEX="$("$APKSIGNER" verify --print-certs "$APK_PATH" | grep -i 'SHA-256 digest' | grep -oE '[0-9a-fA-F]{64}' | head -n1 || true)"
           fi
-          CHECKSUM="$(echo "$HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+          if [ -z "$HEX" ]; then
+            HEX="$(keytool -printcert -jarfile "$APK_PATH" | awk '/SHA256:/ {gsub(":", "", $2); print $2; exit}' | grep -oE '[0-9a-fA-F]{64}' || true)"
+          fi
+          CHECKSUM=""
+          if [ -n "$HEX" ]; then
+            CHECKSUM="$(printf '%s' "$HEX" | xxd -r -p | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+          fi
           echo "$CHECKSUM"
           echo "SIG_CHECKSUM=$CHECKSUM" >> "$GITHUB_ENV"
           echo "### Copy into PWX Global MDM → Direct Android MDM (No Quota)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Direct APK URL (repo must be public for phones to download):** \`$APK_URL\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **SHA-256 Signature Checksum:** \`$CHECKSUM\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.keystore.outputs.signed }}" != "true" ]; then
+            echo "> **Warning:** Built with a temporary debug key. Add \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` GitHub Secrets **once** so future updates install silently without re-enrolling devices." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Signing:** Persistent release keystore (safe for silent OTA updates with zero re-enrollment)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- **Direct APK URL:** \`$APK_URL\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Package SHA-256 Checksum:** \`$PKG_CHECKSUM\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Signature SHA-256 Checksum:** \`$CHECKSUM\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Version Code (for OTA updates):** \`${{ github.run_number }}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Auto-Upload APK to PWX Global MDM Site (No Manual Upload)
@@ -137,6 +156,7 @@ jobs:
           name: PWX Global MDM Agent (v${{ github.run_number }})
           body: |
             VERSION_CODE: ${{ github.run_number }}
+            PKG_CHECKSUM: ${{ env.PKG_CHECKSUM }}
             SIG_CHECKSUM: ${{ env.SIG_CHECKSUM }}
             Direct APK URL: https://github.com/${{ github.repository }}/releases/download/latest/${{ env.APK_FILE }}
           files: ${{ env.APK_PATH }}

@@ -32,16 +32,22 @@ import {
   verifyMdmCheckinToken,
 } from './server/mdmApi.ts';
 import {
+  ALLOWED_DPM_SCRIPT_ACTIONS,
   buildDirectDpcAgentZip,
+  deleteDirectDpcScript,
   deleteHostedDpcApk,
   enqueueDirectDpcCommand,
   getDirectDpcPolicy,
   getHostedDpcApkMeta,
   listDirectDpcCommands,
+  listDirectDpcScriptLogs,
+  listDirectDpcScripts,
   mintDpcApkUploadToken,
   popDirectDpcCommands,
+  recordDirectDpcScriptLogs,
   resolveHostedDpcApkFile,
   saveDirectDpcPolicy,
+  saveDirectDpcScript,
   saveHostedDpcApk,
   verifyDpcApkUploadToken,
   type DirectDpcCommandType,
@@ -1031,15 +1037,127 @@ async function startServer() {
     }
     try {
       const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
-      const body = (req.body || {}) as { deviceId?: unknown; type?: unknown };
+      const body = (req.body || {}) as {
+        deviceId?: unknown;
+        type?: unknown;
+        payload?: Record<string, unknown>;
+      };
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
       const type = (typeof body.type === 'string' ? body.type.trim().toUpperCase() : '') as DirectDpcCommandType;
-      const command = enqueueDirectDpcCommand(uid, deviceId, type);
+      const command = enqueueDirectDpcCommand(uid, deviceId, type, body.payload);
       res.json({ ok: true, command });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to queue DPC command.';
       res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
     }
+  });
+
+  app.get('/api/mdm/dpc/scripts', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({
+        scripts: listDirectDpcScripts(uid),
+        logs: listDirectDpcScriptLogs(uid),
+        allowedActions: Array.from(ALLOWED_DPM_SCRIPT_ACTIONS).sort(),
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load DPM scripts.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/scripts', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const script = saveDirectDpcScript(uid, (req.body || {}) as Record<string, unknown>);
+      res.json({ ok: true, script });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save DPM script.';
+      res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/mdm/dpc/scripts/:id', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const scriptId = String(req.params.id || '').trim();
+      const deleted = deleteDirectDpcScript(uid, scriptId);
+      res.json({ ok: deleted });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to delete DPM script.',
+      });
+    }
+  });
+
+  app.post('/api/mdm/dpc/scripts/:id/run', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const scriptId = String(req.params.id || '').trim();
+      const script = listDirectDpcScripts(uid).find((s) => s.id === scriptId);
+      if (!script) {
+        res.status(404).json({ error: 'Script not found.' });
+        return;
+      }
+      const body = (req.body || {}) as { deviceId?: unknown };
+      const explicitDevice = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      const targets = explicitDevice
+        ? [explicitDevice]
+        : script.targetScope === 'device' && script.targetDeviceId
+          ? [script.targetDeviceId]
+          : listMdmCheckins(uid)
+              .filter((d) => d.platform === 'Android')
+              .map((d) => d.deviceId);
+      if (targets.length === 0) {
+        res.status(400).json({ error: 'No enrolled Android devices found to target.' });
+        return;
+      }
+      const queued = targets.map((devId) =>
+        enqueueDirectDpcCommand(uid, devId, 'RUN_SCRIPT', { scriptId: script.id })
+      );
+      res.json({ ok: true, queuedCount: queued.length, commands: queued });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to queue DPM script.';
+      res.status(msg.includes('Firebase') || msg.includes('token') ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/mdm/dpc/script-logs', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    const body = (req.body || {}) as { deviceId?: unknown; logs?: unknown };
+    const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
+    const added = recordDirectDpcScriptLogs(ownerId, deviceId, body.logs);
+    res.json({ ok: true, added });
   });
 
   app.post('/api/mdm/dpc/sync', (req: Request, res: Response) => {
@@ -1057,8 +1175,9 @@ async function startServer() {
       const body = (req.body || {}) as Record<string, unknown>;
       const record = recordMdmCheckin(ownerId, { ...body, platform: 'Android' }, req.ip || '—');
       const policy = getDirectDpcPolicy(ownerId);
+      const scripts = listDirectDpcScripts(ownerId);
       const pendingCommands = popDirectDpcCommands(ownerId, record.deviceId);
-      res.json({ ok: true, record, policy, pendingCommands });
+      res.json({ ok: true, record, policy, scripts, pendingCommands });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Invalid DPC sync payload.',

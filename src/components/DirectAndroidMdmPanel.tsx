@@ -3,11 +3,14 @@ import QRCode from 'qrcode';
 import {
   AlertTriangle,
   Check,
+  Code2,
   Copy,
   Download,
   Lock,
   QrCode,
   RefreshCw,
+  Shield,
+  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -18,6 +21,7 @@ import {
   enqueueDirectDpcCommand,
   fetchDirectDpcCommands,
   fetchDirectDpcPolicy,
+  fetchDirectDpcScripts,
   fetchDpcApkUploadToken,
   fetchHostedDpcApk,
   fetchMdmCheckinDevices,
@@ -28,21 +32,41 @@ import {
   type DirectDpcCommand,
   type DirectDpcCommandType,
   type DirectDpcPolicy,
+  type DirectDpcScript,
+  type DirectDpcScriptLog,
   type HostedDpcApkInfo,
   type MdmCheckinRecord,
 } from '../services/mdmApiService';
 import { formatIsoDate } from '../services/chromeAdminService';
+import { DirectDpcScriptsSection } from './DirectDpcScriptsSection';
+
+type PanelSubTab = 'policies' | 'scripts' | 'qr' | 'devices';
 
 const DEFAULT_POLICY: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'> = {
   passwordQuality: 'NUMERIC_COMPLEX',
   minPasswordLength: 6,
   maximumFailedPasswordsForWipe: 0,
   maximumTimeToLockSeconds: 0,
+  passwordExpirationTimeoutDays: 0,
+  passwordHistoryLength: 0,
   blockUnknownSources: true,
   alwaysOnVpnPackage: '',
   alwaysOnVpnLockdown: false,
+  keyguardDisabled: false,
+  keyguardDisableSecureCamera: false,
+  keyguardDisableSecureNotifications: false,
+  keyguardDisableUnredactedNotifications: false,
+  keyguardDisableTrustAgents: false,
+  keyguardDisableFingerprint: false,
+  keyguardDisableFace: false,
+  keyguardDisableIris: false,
+  keyguardDisableBiometrics: false,
+  keyguardDisableRemoteInput: false,
+  keyguardDisableWidgets: false,
+  keyguardDisableShortcuts: false,
   cameraDisabled: false,
   usbFileTransferDisabled: false,
+  usbDataSignalingDisabled: false,
   debuggingFeaturesAllowed: false,
   screenCaptureDisabled: false,
   setWallpaperDisabled: false,
@@ -50,6 +74,7 @@ const DEFAULT_POLICY: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'> = {
   installAppsDisabled: false,
   uninstallAppsDisabled: false,
   bluetoothDisabled: false,
+  bluetoothContactSharingDisabled: false,
   wifiConfigDisabled: false,
   tetheringConfigDisabled: false,
   mountPhysicalMediaDisabled: false,
@@ -58,21 +83,72 @@ const DEFAULT_POLICY: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'> = {
   smsDisabled: false,
   outgoingCallsDisabled: false,
   adjustVolumeDisabled: false,
+  masterVolumeMuted: false,
   addUserDisabled: false,
   removeUserDisabled: false,
   modifyAccountsDisabled: false,
   statusBarDisabled: false,
+  disallowConfigCredentials: false,
+  disallowConfigDateTime: false,
+  disallowConfigLocale: false,
+  disallowConfigMobileNetworks: false,
+  disallowConfigVpn: false,
+  disallowDataRoaming: false,
+  disallowAirplaneMode: false,
+  disallowCellular2g: false,
+  disallowUltraWidebandRadio: false,
+  disallowShareLocation: false,
+  disallowCameraToggle: false,
+  disallowMicrophoneToggle: false,
+  disallowPrinting: false,
+  disallowNetworkReset: false,
+  disallowCrossProfileCopyPaste: false,
+  disallowFun: false,
+  disallowAutofill: false,
+  disallowContentCapture: false,
+  disallowContentSuggestions: false,
+  disallowAmbientDisplay: false,
+  disallowUnifiedPassword: false,
+  disallowSystemErrorDialogs: false,
+  disallowCreateWindows: false,
+  networkLoggingEnabled: false,
+  securityLoggingEnabled: false,
+  backupServiceEnabled: true,
+  commonCriteriaModeEnabled: false,
+  crossProfileCallerIdDisabled: false,
+  autoTimeEnabled: true,
+  autoTimeZoneEnabled: true,
+  preferredTimeZone: '',
+  wifiMinimumSecurityLevel: 0,
+  mtePolicy: 0,
   locationMode: 'LOCATION_MODE_UNSPECIFIED',
+  permissionPolicy: 'PERMISSION_POLICY_PROMPT',
   systemUpdateType: 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
+  systemUpdateWindowStartMin: 120,
+  systemUpdateWindowEndMin: 300,
   stayOnPluggedIn: false,
+  hideGooglePlayStore: false,
+  auroraDispenserUrl: '',
+  playStoreAppPackages: [],
   wallpaperUrl: '',
   kioskPackageName: '',
   kioskDisablePowerMenu: false,
   kioskDisableStatusBar: false,
+  kioskEnableHome: false,
+  kioskEnableOverview: false,
+  kioskEnableNotifications: false,
+  kioskEnableKeyguard: false,
   blockedPackages: [],
+  suspendedPackages: [],
+  userControlDisabledPackages: [],
+  keepUninstalledPackages: [],
   silentInstallApkUrls: [],
+  managedAppConfigs: {},
+  organizationName: '',
+  organizationColor: '',
   lockScreenMessage: '',
   shortSupportMessage: '',
+  longSupportMessage: '',
   agentUpdateUrl: '',
   agentUpdateVersionCode: 0,
 };
@@ -88,8 +164,98 @@ function safeHttpsPreview(raw: string): string {
   }
 }
 
-export function DirectAndroidMdmPanel() {
+function splitPkgList(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const KEYGUARD_FLAGS: Array<[keyof typeof DEFAULT_POLICY, string]> = [
+  ['keyguardDisabled', 'Disable Keyguard Entirely'],
+  ['keyguardDisableSecureCamera', 'Disable Lock Screen Camera'],
+  ['keyguardDisableSecureNotifications', 'Disable Lock Screen Notifications'],
+  ['keyguardDisableUnredactedNotifications', 'Hide Sensitive Notification Text'],
+  ['keyguardDisableTrustAgents', 'Disable Smart Lock / Trust Agents'],
+  ['keyguardDisableFingerprint', 'Disable Fingerprint Unlock'],
+  ['keyguardDisableFace', 'Disable Face Unlock'],
+  ['keyguardDisableIris', 'Disable Iris Unlock'],
+  ['keyguardDisableBiometrics', 'Disable All Biometrics'],
+  ['keyguardDisableRemoteInput', 'Disable Lock Screen Replies'],
+  ['keyguardDisableWidgets', 'Disable Keyguard Widgets'],
+  ['keyguardDisableShortcuts', 'Disable Lock Screen Shortcuts'],
+];
+
+const CORE_RESTRICTIONS: Array<[keyof typeof DEFAULT_POLICY, string]> = [
+  ['cameraDisabled', 'Disable Camera'],
+  ['usbFileTransferDisabled', 'Block USB File Transfer'],
+  ['usbDataSignalingDisabled', 'Disable USB Data Signaling'],
+  ['screenCaptureDisabled', 'Block Screenshots'],
+  ['setWallpaperDisabled', 'Lock Wallpaper Changes'],
+  ['factoryResetDisabled', 'Disable Factory Reset'],
+  ['installAppsDisabled', 'Block User App Installs'],
+  ['uninstallAppsDisabled', 'Block App Uninstalls'],
+  ['debuggingFeaturesAllowed', 'Allow USB Debugging (ADB)'],
+  ['bluetoothDisabled', 'Disable Bluetooth'],
+  ['bluetoothContactSharingDisabled', 'Block Bluetooth Contact Sharing'],
+  ['wifiConfigDisabled', 'Lock Wi-Fi Configuration'],
+  ['tetheringConfigDisabled', 'Disable Hotspot / Tethering'],
+  ['mountPhysicalMediaDisabled', 'Block SD Card / USB Media'],
+  ['safeBootDisabled', 'Disable Safe Boot'],
+  ['outgoingBeamDisabled', 'Disable NFC Beam'],
+  ['smsDisabled', 'Disable SMS'],
+  ['outgoingCallsDisabled', 'Disable Outgoing Calls'],
+  ['adjustVolumeDisabled', 'Lock Volume Adjustment'],
+  ['masterVolumeMuted', 'Mute Master Volume'],
+  ['addUserDisabled', 'Disable Adding Users'],
+  ['removeUserDisabled', 'Disable Removing Users'],
+  ['modifyAccountsDisabled', 'Lock Account Changes'],
+  ['statusBarDisabled', 'Disable Status Bar'],
+];
+
+const EXTENDED_RESTRICTIONS: Array<[keyof typeof DEFAULT_POLICY, string]> = [
+  ['disallowConfigCredentials', 'Lock Credential Config'],
+  ['disallowConfigDateTime', 'Lock Date & Time Settings'],
+  ['disallowConfigLocale', 'Lock Language / Locale'],
+  ['disallowConfigMobileNetworks', 'Lock Mobile Network Settings'],
+  ['disallowConfigVpn', 'Lock VPN Settings'],
+  ['disallowDataRoaming', 'Disable Data Roaming'],
+  ['disallowAirplaneMode', 'Disable Airplane Mode'],
+  ['disallowCellular2g', 'Disable 2G Cellular'],
+  ['disallowUltraWidebandRadio', 'Disable UWB Radio'],
+  ['disallowShareLocation', 'Block Location Sharing'],
+  ['disallowCameraToggle', 'Lock Camera Privacy Toggle'],
+  ['disallowMicrophoneToggle', 'Lock Mic Privacy Toggle'],
+  ['disallowPrinting', 'Disable Printing'],
+  ['disallowNetworkReset', 'Block Network Reset'],
+  ['disallowCrossProfileCopyPaste', 'Block Cross-Profile Copy/Paste'],
+  ['disallowFun', 'Disable Easter Eggs'],
+  ['disallowAutofill', 'Disable System Autofill'],
+  ['disallowContentCapture', 'Disable Content Capture'],
+  ['disallowContentSuggestions', 'Disable Content Suggestions'],
+  ['disallowAmbientDisplay', 'Disable Ambient Display'],
+  ['disallowUnifiedPassword', 'Disallow Unified Password'],
+  ['disallowSystemErrorDialogs', 'Suppress Error Dialogs'],
+  ['disallowCreateWindows', 'Block Overlay Windows'],
+];
+
+const ENTERPRISE_FLAGS: Array<[keyof typeof DEFAULT_POLICY, string]> = [
+  ['networkLoggingEnabled', 'Enable Network Logging'],
+  ['securityLoggingEnabled', 'Enable Security Logging'],
+  ['backupServiceEnabled', 'Enable Backup Service'],
+  ['commonCriteriaModeEnabled', 'Common Criteria Mode'],
+  ['crossProfileCallerIdDisabled', 'Disable Cross-Profile Caller ID'],
+  ['autoTimeEnabled', 'Enforce Automatic Time'],
+  ['autoTimeZoneEnabled', 'Enforce Automatic Time Zone'],
+];
+
+export function DirectAndroidMdmPanel({
+  onOpenGooglePlay,
+}: {
+  onOpenGooglePlay?: () => void;
+} = {}) {
   const { user } = useAuth();
+  const [subTab, setSubTab] = useState<PanelSubTab>('policies');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
@@ -102,9 +268,18 @@ export function DirectAndroidMdmPanel() {
   );
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [blockedAppsInput, setBlockedAppsInput] = useState('');
+  const [suspendedAppsInput, setSuspendedAppsInput] = useState('');
+  const [userControlAppsInput, setUserControlAppsInput] = useState('');
+  const [keepUninstalledAppsInput, setKeepUninstalledAppsInput] = useState('');
+  const [playAppsInput, setPlayAppsInput] = useState('');
   const [apkUrlsInput, setApkUrlsInput] = useState('');
+  const [managedConfigsJson, setManagedConfigsJson] = useState('{}');
+
   const [devices, setDevices] = useState<MdmCheckinRecord[]>([]);
   const [commands, setCommands] = useState<DirectDpcCommand[]>([]);
+  const [scripts, setScripts] = useState<DirectDpcScript[]>([]);
+  const [scriptLogs, setScriptLogs] = useState<DirectDpcScriptLog[]>([]);
+  const [allowedActions, setAllowedActions] = useState<string[]>([]);
 
   // Hosted APK state
   const [hostedApk, setHostedApk] = useState<HostedDpcApkInfo | null>(null);
@@ -112,16 +287,22 @@ export function DirectAndroidMdmPanel() {
   const [uploadToken, setUploadToken] = useState('');
   const [uploadServerUrl, setUploadServerUrl] = useState('');
   const [githubRepo, setGithubRepo] = useState('masonmceachern12/PWX-GLOBAL-MDM');
+  const [githubToken, setGithubToken] = useState('');
   const [syncingGithub, setSyncingGithub] = useState(false);
 
   // QR generator inputs
   const [apkDownloadUrl, setApkDownloadUrl] = useState('');
   const [signatureChecksum, setSignatureChecksum] = useState('');
-  const [checksumMode, setChecksumMode] = useState<'package' | 'signature'>('signature');
+  const [checksumMode, setChecksumMode] = useState<'package' | 'signature'>('package');
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPassword, setWifiPassword] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrJsonPreview, setQrJsonPreview] = useState('');
+
+  const getIdToken = useCallback(async () => {
+    if (!user) throw new Error('Sign in required.');
+    return user.getIdToken();
+  }, [user]);
 
   const loadAll = useCallback(async () => {
     if (!user) return;
@@ -129,11 +310,12 @@ export function DirectAndroidMdmPanel() {
     try {
       const idToken = await user.getIdToken();
       const browserOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
-      const [tokenRes, pol, devs, cmds, apkInfo, uploadInfo] = await Promise.all([
+      const [tokenRes, pol, devs, cmds, scriptsRes, apkInfo, uploadInfo] = await Promise.all([
         fetchMdmCheckinToken(idToken),
         fetchDirectDpcPolicy(idToken),
         fetchMdmCheckinDevices(idToken),
         fetchDirectDpcCommands(idToken),
+        fetchDirectDpcScripts(idToken).catch(() => ({ scripts: [], logs: [], allowedActions: [] })),
         fetchHostedDpcApk(idToken, browserOrigin).catch(() => null),
         fetchDpcApkUploadToken(idToken, browserOrigin).catch(() => ({ token: '', serverUrl: '' })),
       ]);
@@ -156,53 +338,19 @@ export function DirectAndroidMdmPanel() {
           return apkInfo.signatureChecksum || apkInfo.packageChecksum;
         });
       }
-      setPolicy({
-        passwordQuality: pol.passwordQuality ?? 'NUMERIC_COMPLEX',
-        minPasswordLength: pol.minPasswordLength ?? 6,
-        maximumFailedPasswordsForWipe: pol.maximumFailedPasswordsForWipe ?? 0,
-        maximumTimeToLockSeconds: pol.maximumTimeToLockSeconds ?? 0,
-        blockUnknownSources: pol.blockUnknownSources !== false,
-        alwaysOnVpnPackage: pol.alwaysOnVpnPackage ?? '',
-        alwaysOnVpnLockdown: Boolean(pol.alwaysOnVpnLockdown),
-        cameraDisabled: Boolean(pol.cameraDisabled),
-        usbFileTransferDisabled: Boolean(pol.usbFileTransferDisabled),
-        debuggingFeaturesAllowed: Boolean(pol.debuggingFeaturesAllowed),
-        screenCaptureDisabled: Boolean(pol.screenCaptureDisabled),
-        setWallpaperDisabled: Boolean(pol.setWallpaperDisabled),
-        factoryResetDisabled: Boolean(pol.factoryResetDisabled),
-        installAppsDisabled: Boolean(pol.installAppsDisabled),
-        uninstallAppsDisabled: Boolean(pol.uninstallAppsDisabled),
-        bluetoothDisabled: Boolean(pol.bluetoothDisabled),
-        wifiConfigDisabled: Boolean(pol.wifiConfigDisabled),
-        tetheringConfigDisabled: Boolean(pol.tetheringConfigDisabled),
-        mountPhysicalMediaDisabled: Boolean(pol.mountPhysicalMediaDisabled),
-        safeBootDisabled: Boolean(pol.safeBootDisabled),
-        outgoingBeamDisabled: Boolean(pol.outgoingBeamDisabled),
-        smsDisabled: Boolean(pol.smsDisabled),
-        outgoingCallsDisabled: Boolean(pol.outgoingCallsDisabled),
-        adjustVolumeDisabled: Boolean(pol.adjustVolumeDisabled),
-        addUserDisabled: Boolean(pol.addUserDisabled),
-        removeUserDisabled: Boolean(pol.removeUserDisabled),
-        modifyAccountsDisabled: Boolean(pol.modifyAccountsDisabled),
-        statusBarDisabled: Boolean(pol.statusBarDisabled),
-        locationMode: pol.locationMode ?? 'LOCATION_MODE_UNSPECIFIED',
-        systemUpdateType: pol.systemUpdateType ?? 'SYSTEM_UPDATE_TYPE_UNSPECIFIED',
-        stayOnPluggedIn: Boolean(pol.stayOnPluggedIn),
-        wallpaperUrl: pol.wallpaperUrl ?? '',
-        kioskPackageName: pol.kioskPackageName ?? '',
-        kioskDisablePowerMenu: Boolean(pol.kioskDisablePowerMenu),
-        kioskDisableStatusBar: Boolean(pol.kioskDisableStatusBar),
-        blockedPackages: pol.blockedPackages || [],
-        silentInstallApkUrls: pol.silentInstallApkUrls || [],
-        lockScreenMessage: pol.lockScreenMessage ?? '',
-        shortSupportMessage: pol.shortSupportMessage ?? '',
-        agentUpdateUrl: pol.agentUpdateUrl ?? '',
-        agentUpdateVersionCode: pol.agentUpdateVersionCode ?? 0,
-      });
+      setPolicy({ ...DEFAULT_POLICY, ...pol });
       setBlockedAppsInput((pol.blockedPackages || []).join('\n'));
+      setSuspendedAppsInput((pol.suspendedPackages || []).join('\n'));
+      setUserControlAppsInput((pol.userControlDisabledPackages || []).join('\n'));
+      setKeepUninstalledAppsInput((pol.keepUninstalledPackages || []).join('\n'));
+      setPlayAppsInput((pol.playStoreAppPackages || []).join('\n'));
       setApkUrlsInput((pol.silentInstallApkUrls || []).join('\n'));
+      setManagedConfigsJson(JSON.stringify(pol.managedAppConfigs || {}, null, 2));
       setDevices(devs.filter((d) => d.platform === 'Android'));
       setCommands(cmds);
+      setScripts(scriptsRes.scripts);
+      setScriptLogs(scriptsRes.logs);
+      setAllowedActions(scriptsRes.allowedActions);
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -243,7 +391,7 @@ export function DirectAndroidMdmPanel() {
       URL.revokeObjectURL(url);
       setFeedback({
         type: 'ok',
-        text: 'Downloaded pwx-global-android-dpc.zip. Push to GitHub to build app-debug.apk + checksum automatically (no Android Studio needed).',
+        text: 'Downloaded pwx-global-android-dpc.zip with full DevicePolicyManager APIs, script engine, and Aurora gplayapi support.',
       });
     } catch (err) {
       setFeedback({
@@ -260,20 +408,36 @@ export function DirectAndroidMdmPanel() {
     if (!user) return;
     setSaving(true);
     setFeedback(null);
+    let managedAppConfigs: Record<string, Record<string, unknown>> = {};
+    try {
+      const parsed = JSON.parse(managedConfigsJson || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Must be a JSON object keyed by package name.');
+      }
+      managedAppConfigs = parsed as Record<string, Record<string, unknown>>;
+    } catch (err) {
+      setSaving(false);
+      setFeedback({
+        type: 'err',
+        text: `Managed App Configs JSON invalid: ${err instanceof Error ? err.message : 'syntax error'}`,
+      });
+      return;
+    }
     try {
       const idToken = await user.getIdToken();
-      const blockedPackages = blockedAppsInput
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const silentInstallApkUrls = apkUrlsInput
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      await saveDirectDpcPolicy(idToken, { ...policy, blockedPackages, silentInstallApkUrls });
+      await saveDirectDpcPolicy(idToken, {
+        ...policy,
+        blockedPackages: splitPkgList(blockedAppsInput),
+        suspendedPackages: splitPkgList(suspendedAppsInput),
+        userControlDisabledPackages: splitPkgList(userControlAppsInput),
+        keepUninstalledPackages: splitPkgList(keepUninstalledAppsInput),
+        playStoreAppPackages: splitPkgList(playAppsInput),
+        silentInstallApkUrls: splitPkgList(apkUrlsInput),
+        managedAppConfigs,
+      });
       setFeedback({
         type: 'ok',
-        text: 'Saved Direct Android DPC policy. Devices automatically apply it on their next check-in (or click Sync Policy).',
+        text: 'Saved full DevicePolicyManager policy. Enrolled devices enforce changes automatically on next check-in (or click Sync).',
       });
       await loadAll();
     } catch (err) {
@@ -313,7 +477,7 @@ export function DirectAndroidMdmPanel() {
       }
       setFeedback({
         type: 'ok',
-        text: `Hosted ${info.originalName} (${(info.sizeBytes / (1024 * 1024)).toFixed(2)} MB) directly on this site and auto-filled your QR URL + SHA-256 package checksum.`,
+        text: `Hosted ${info.originalName} (${(info.sizeBytes / (1024 * 1024)).toFixed(2)} MB) and auto-filled your QR URL + SHA-256 package checksum.`,
       });
     } catch (err) {
       setFeedback({
@@ -348,11 +512,10 @@ export function DirectAndroidMdmPanel() {
     try {
       const idToken = await user.getIdToken();
       const result = await syncHostedDpcApkFromGithub(idToken, githubRepo, {
+        githubToken: githubToken.trim() || undefined,
         origin: serverOrigin || window.location.origin,
       });
-      if (result.hostedLocally) {
-        setHostedApk(result.apk);
-      }
+      if (result.hostedLocally) setHostedApk(result.apk);
       setApkDownloadUrl(result.apk.downloadUrl);
       if (result.apk.signatureChecksum) {
         setChecksumMode('signature');
@@ -371,8 +534,8 @@ export function DirectAndroidMdmPanel() {
       setFeedback({
         type: 'ok',
         text: result.hostedLocally
-          ? `Pulled ${result.releaseName} from ${result.repo} straight onto this site and auto-filled your QR URL, checksum, and OTA update settings.`
-          : `Found ${result.releaseName} on ${result.repo} and auto-filled the direct GitHub APK link${result.apk.signatureChecksum ? ', checksum,' : ''} and OTA version code (running on a static host without local APK storage).`,
+          ? `Pulled ${result.releaseName} from ${result.repo} and auto-filled your QR URL, checksum, and OTA update settings.`
+          : `Found ${result.releaseName} on ${result.repo} and auto-filled the direct GitHub APK link and OTA version code.`,
       });
     } catch (err) {
       setFeedback({
@@ -393,9 +556,7 @@ export function DirectAndroidMdmPanel() {
     let cleanChecksum = '';
     if (/^[0-9a-fA-F]{64}$/.test(hexOnly)) {
       const bytes = new Uint8Array(32);
-      for (let i = 0; i < 32; i++) {
-        bytes[i] = parseInt(hexOnly.slice(i * 2, i * 2 + 2), 16);
-      }
+      for (let i = 0; i < 32; i++) bytes[i] = parseInt(hexOnly.slice(i * 2, i * 2 + 2), 16);
       let bin = '';
       bytes.forEach((b) => {
         bin += String.fromCharCode(b);
@@ -411,11 +572,10 @@ export function DirectAndroidMdmPanel() {
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(cleanChecksum)) {
       setFeedback({
         type: 'err',
-        text: 'Enter a valid SHA-256 signature checksum (Base64, URL-safe Base64, or 64-character hex).',
+        text: 'Enter a valid SHA-256 checksum (Base64, URL-safe Base64, or 64-character hex).',
       });
       return;
     }
-
     const checksumKey =
       checksumMode === 'package'
         ? 'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM'
@@ -433,14 +593,9 @@ export function DirectAndroidMdmPanel() {
     };
     if (wifiSsid.trim()) {
       payload['android.app.extra.PROVISIONING_WIFI_SSID'] = wifiSsid.trim();
-      payload['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = wifiPassword.trim()
-        ? 'WPA'
-        : 'NONE';
-      if (wifiPassword.trim()) {
-        payload['android.app.extra.PROVISIONING_WIFI_PASSWORD'] = wifiPassword.trim();
-      }
+      payload['android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE'] = wifiPassword.trim() ? 'WPA' : 'NONE';
+      if (wifiPassword.trim()) payload['android.app.extra.PROVISIONING_WIFI_PASSWORD'] = wifiPassword.trim();
     }
-
     const jsonText = JSON.stringify(payload);
     setQrJsonPreview(JSON.stringify(payload, null, 2));
     try {
@@ -453,7 +608,7 @@ export function DirectAndroidMdmPanel() {
       setQrDataUrl(dataUrl);
       setFeedback({
         type: 'ok',
-        text: 'Generated zero-quota Android Device Owner QR code. Tap a factory-reset welcome screen 6 times and scan.',
+        text: 'Generated Device Owner QR code. Factory-reset any Android 8+ device, tap the welcome screen 6 times, and scan.',
       });
     } catch (err) {
       setFeedback({
@@ -471,13 +626,54 @@ export function DirectAndroidMdmPanel() {
       await enqueueDirectDpcCommand(idToken, deviceId, type);
       setFeedback({
         type: 'ok',
-        text: `Queued ${type.replace(/_/g, ' ')} for ${deviceId}. Runs on the device's next check-in.`,
+        text: `Queued ${type.replace(/_/g, ' ')} for ${deviceId}. Runs on next check-in.`,
       });
       await loadAll();
     } catch (err) {
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to queue command.',
+      });
+    }
+  };
+
+  const handlePushUpdateAllDevices = async () => {
+    if (!user) return;
+    const cleanUrl = safeHttpsPreview(policy.agentUpdateUrl || apkDownloadUrl);
+    const targetVer = policy.agentUpdateVersionCode || hostedApk?.versionCode || 0;
+    if (!cleanUrl || targetVer <= 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Sync or enter an HTTPS agent APK URL and target versionCode first.',
+      });
+      return;
+    }
+    setFeedback(null);
+    try {
+      const idToken = await user.getIdToken();
+      await saveDirectDpcPolicy(idToken, {
+        ...policy,
+        blockedPackages: splitPkgList(blockedAppsInput),
+        suspendedPackages: splitPkgList(suspendedAppsInput),
+        userControlDisabledPackages: splitPkgList(userControlAppsInput),
+        keepUninstalledPackages: splitPkgList(keepUninstalledAppsInput),
+        playStoreAppPackages: splitPkgList(playAppsInput),
+        silentInstallApkUrls: splitPkgList(apkUrlsInput),
+        agentUpdateUrl: cleanUrl,
+        agentUpdateVersionCode: targetVer,
+      });
+      await Promise.all(
+        devices.map((dev) => enqueueDirectDpcCommand(idToken, dev.deviceId, 'UPDATE_AGENT'))
+      );
+      setFeedback({
+        type: 'ok',
+        text: `Saved OTA target v${targetVer} and queued silent self-update for ${devices.length} device${devices.length === 1 ? '' : 's'}. Devices keep Device Owner status with zero re-enrollment.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to push agent update.',
       });
     }
   };
@@ -506,16 +702,15 @@ export function DirectAndroidMdmPanel() {
         </div>
       )}
 
-      {/* Step 1: Download Self-Owned Agent */}
+      {/* Header */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-bold text-slate-900">
-              1. Your Own Android MDM Agent (Zero Google Quota)
+              Self-Owned Android DevicePolicyManager Console (Zero Google Quota)
             </h2>
-            <p className="text-xs text-slate-600 max-w-2xl">
-              Enrolls any Android 8+ device (Pixel, Samsung, Lenovo, Motorola, etc.) directly into{' '}
-              <strong>PWX Global MDM</strong> using Android&apos;s built-in Device Owner APIs — completely bypassing Google Cloud&apos;s 0-device quota review. Includes a GitHub Actions workflow to build the <span className="font-mono">.apk</span> automatically with no Android Studio required.
+            <p className="text-xs text-slate-600 max-w-3xl">
+              Direct control over Android&apos;s open <span className="font-mono">DevicePolicyManager</span> APIs on every Android 8+ device—plus Aurora OSS <span className="font-mono">gplayapi</span> app installs, Play Store UI hiding (keeping Google Play Services &amp; Workspace apps active), custom JSON DPM scripts, and automatic GitHub Actions APK builds.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -535,38 +730,218 @@ export function DirectAndroidMdmPanel() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{downloadingZip ? 'Building zip...' : 'Download Agent Project (.zip)'}</span>
+              <span>{downloadingZip ? 'Building zip...' : 'Download Agent (.zip)'}</span>
             </button>
           </div>
         </div>
 
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-xs text-amber-950">
-          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
-          <span>
-            <strong>No re-enrollment needed:</strong> policy changes, blocked apps (hide/unhide), kiosk toggles, wallpapers, and new APK URLs sync automatically on every 15-minute check-in. The zip includes a GitHub Actions workflow that compiles the <span className="font-mono">.apk</span> automatically and publishes it to <strong>Releases → latest</strong> (this web host doesn&apos;t include the Android SDK/Java compiler). Managed Google Play store curation still requires Google&apos;s quota approval in the first tab.
-          </span>
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+            <span>
+              <strong>Play Store vs Workspace &amp; Aurora:</strong> Enabling <strong>Hide Google Play Store</strong> only hides <span className="font-mono">com.android.vending</span>—Google Play Services and Workspace apps (Gmail, Drive, Docs, Chrome, Meet) keep working. Aurora <span className="font-mono">gplayapi</span> is an unofficial client and requires your own HTTPS anonymous token dispenser (never enter Google Workspace passwords).
+            </span>
+          </div>
+          {onOpenGooglePlay && (
+            <button
+              type="button"
+              onClick={onOpenGooglePlay}
+              className="px-3 py-1.5 text-xs font-semibold text-green-900 bg-white border border-green-300 rounded-md hover:bg-green-50 whitespace-nowrap shrink-0"
+            >
+              Managed Google Play Tab
+            </button>
+          )}
+        </div>
+
+        {/* Sub-navigation */}
+        <div className="flex flex-wrap gap-1 border-b border-slate-200 pt-1">
+          {(
+            [
+              { id: 'policies', label: 'Policies (Full DPM API)', icon: Shield },
+              { id: 'scripts', label: `Custom DPM Scripts (${scripts.length})`, icon: Code2 },
+              { id: 'qr', label: 'QR Setup & GitHub Build', icon: QrCode },
+              { id: 'devices', label: `Enrolled Devices (${devices.length})`, icon: Smartphone },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSubTab(item.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'border-green-800 text-green-900'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Step 2: Direct Policy Editor */}
-        <form
-          onSubmit={handleSavePolicy}
-          className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
-        >
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">2. Direct Policy Controls</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Full parity with Android Management API — enforced directly on every Android brand by your PWX Global MDM Agent.
-            </p>
-          </div>
+      {/* SUB-TAB 1: FULL DEVICEPOLICYMANAGER POLICIES */}
+      {subTab === 'policies' && (
+        <form onSubmit={handleSavePolicy} className="space-y-6">
+          {/* Play Store UI, Workspace & Aurora gplayapi */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Google Play Store, Workspace Access &amp; Aurora (<span className="font-mono">gplayapi</span>)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hide the Play Store UI while keeping Google Play Services and Workspace apps active, manage runtime permissions, push managed configs, and install apps via your Aurora-compatible dispenser.
+              </p>
+            </div>
 
-          {/* Passcode, Wipe & Security */}
-          <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Passcode, Wipe &amp; Security
+            <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policy.hideGooglePlayStore}
+                onChange={(e) => setPolicy((p) => ({ ...p, hideGooglePlayStore: e.target.checked }))}
+                className="mt-0.5 rounded border-slate-300 text-green-800 focus:ring-green-800"
+              />
+              <span>
+                <strong className="text-slate-900">Hide Google Play Store (<span className="font-mono">com.android.vending</span>)</strong>
+                <span className="block text-slate-600">
+                  Users cannot open the Play Store app, while Google Play Services (<span className="font-mono">com.google.android.gms</span>), Gmail, Drive, Docs, Calendar, Meet, and Chrome remain signed in and working.
+                </span>
+              </span>
+            </label>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Aurora / gplayapi Token Dispenser URL (HTTPS)
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://your-dispenser.example/api/auth"
+                  value={policy.auroraDispenserUrl}
+                  onChange={(e) => setPolicy((p) => ({ ...p, auroraDispenserUrl: e.target.value }))}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Returns anonymous <span className="font-mono">{'{ email, aasToken }'}</span> JSON for <span className="font-mono">com.auroraoss:gplayapi</span> split-APK installs.
+                </p>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Runtime Permission Policy (<span className="font-mono">setPermissionPolicy</span>)
+                </label>
+                <select
+                  value={policy.permissionPolicy}
+                  onChange={(e) =>
+                    setPolicy((p) => ({
+                      ...p,
+                      permissionPolicy: e.target.value as DirectDpcPolicy['permissionPolicy'],
+                    }))
+                  }
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="PERMISSION_POLICY_PROMPT">Prompt User</option>
+                  <option value="PERMISSION_POLICY_AUTO_GRANT">Auto-Grant All</option>
+                  <option value="PERMISSION_POLICY_AUTO_DENY">Auto-Deny All</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Aurora / Play Package Names (auto-install via gplayapi)
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="com.android.chrome&#10;com.google.android.apps.docs"
+                  value={playAppsInput}
+                  onChange={(e) => setPlayAppsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Silent Direct APK URLs (optional HTTPS URLs)
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="https://your-host.example/app.apk"
+                  value={apkUrlsInput}
+                  onChange={(e) => setApkUrlsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Hidden / Blocked Packages (<span className="font-mono">setApplicationHidden</span>)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="com.zhiliaoapp.musically, com.facebook.katana"
+                  value={blockedAppsInput}
+                  onChange={(e) => setBlockedAppsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Suspended Packages (<span className="font-mono">setPackagesSuspended</span>)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="com.example.distraction"
+                  value={suspendedAppsInput}
+                  onChange={(e) => setSuspendedAppsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  User-Control Disabled (<span className="font-mono">setUserControlDisabledPackages</span>)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="com.pwxglobal.mdmagent"
+                  value={userControlAppsInput}
+                  onChange={(e) => setUserControlAppsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Keep Uninstalled Data (<span className="font-mono">setKeepUninstalledPackages</span>)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="com.example.workapp"
+                  value={keepUninstalledAppsInput}
+                  onChange={(e) => setKeepUninstalledAppsInput(e.target.value)}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">
+                  Managed App Configs JSON (<span className="font-mono">setApplicationRestrictions</span>)
+                </label>
+                <textarea
+                  rows={4}
+                  spellCheck={false}
+                  value={managedConfigsJson}
+                  onChange={(e) => setManagedConfigsJson(e.target.value)}
+                  placeholder='{"com.android.chrome":{"HomepageLocation":"https://pwxglobal.co.uk"}}'
+                  className="w-full px-3 py-2 font-mono text-[11px] bg-slate-50 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Passcode, Keyguard & Branding */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-slate-900">
+              Passcode, Keyguard Features &amp; Organization Branding
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Password Quality</label>
                 <select
@@ -579,9 +954,9 @@ export function DirectAndroidMdmPanel() {
                   }
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
                 >
-                  <option value="PASSWORD_QUALITY_UNSPECIFIED">Unspecified (Device Default)</option>
+                  <option value="PASSWORD_QUALITY_UNSPECIFIED">Unspecified</option>
                   <option value="NUMERIC">Numeric PIN</option>
-                  <option value="NUMERIC_COMPLEX">Numeric Complex (no repeats/sequences)</option>
+                  <option value="NUMERIC_COMPLEX">Numeric Complex</option>
                   <option value="ALPHABETIC">Alphabetic</option>
                   <option value="ALPHANUMERIC">Alphanumeric</option>
                   <option value="COMPLEX">Complex</option>
@@ -594,119 +969,325 @@ export function DirectAndroidMdmPanel() {
                   min={4}
                   max={16}
                   value={policy.minPasswordLength}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, minPasswordLength: Number(e.target.value) }))
-                  }
+                  onChange={(e) => setPolicy((p) => ({ ...p, minPasswordLength: Number(e.target.value) }))}
                   className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Max Failed Passwords (0 = off)
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">Max Failed Attempts (Wipe)</label>
                 <input
                   type="number"
                   min={0}
                   max={100}
                   value={policy.maximumFailedPasswordsForWipe}
                   onChange={(e) =>
-                    setPolicy((p) => ({
-                      ...p,
-                      maximumFailedPasswordsForWipe: Number(e.target.value),
-                    }))
+                    setPolicy((p) => ({ ...p, maximumFailedPasswordsForWipe: Number(e.target.value) }))
                   }
                   className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Screen Lock Timeout, sec (0 = off)
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">Lock Timeout (sec)</label>
                 <input
                   type="number"
                   min={0}
                   max={86400}
-                  step={30}
                   value={policy.maximumTimeToLockSeconds}
                   onChange={(e) =>
-                    setPolicy((p) => ({
-                      ...p,
-                      maximumTimeToLockSeconds: Number(e.target.value),
-                    }))
+                    setPolicy((p) => ({ ...p, maximumTimeToLockSeconds: Number(e.target.value) }))
                   }
                   className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">
-                  Always-On VPN Package (optional)
-                </label>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Expiration (days, 0 = off)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  value={policy.passwordExpirationTimeoutDays}
+                  onChange={(e) =>
+                    setPolicy((p) => ({ ...p, passwordExpirationTimeoutDays: Number(e.target.value) }))
+                  }
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Password History Length</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={policy.passwordHistoryLength}
+                  onChange={(e) => setPolicy((p) => ({ ...p, passwordHistoryLength: Number(e.target.value) }))}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Always-On VPN Package</label>
                 <input
                   type="text"
                   placeholder="com.wireguard.android"
                   value={policy.alwaysOnVpnPackage}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, alwaysOnVpnPackage: e.target.value }))
-                  }
+                  onChange={(e) => setPolicy((p) => ({ ...p, alwaysOnVpnPackage: e.target.value }))}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Organization Name</label>
+                <input
+                  type="text"
+                  placeholder="PWX Global"
+                  value={policy.organizationName}
+                  onChange={(e) => setPolicy((p) => ({ ...p, organizationName: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Organization Accent (#hex)</label>
+                <input
+                  type="text"
+                  placeholder="#14532d"
+                  value={policy.organizationColor}
+                  onChange={(e) => setPolicy((p) => ({ ...p, organizationColor: e.target.value }))}
                   className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
                 />
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
-              <label className="flex items-center gap-2 cursor-pointer">
+
+            <div className="flex flex-wrap gap-5 pt-1">
+              <label className="flex items-center gap-2 cursor-pointer text-slate-700">
                 <input
                   type="checkbox"
                   checked={policy.blockUnknownSources}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, blockUnknownSources: e.target.checked }))
-                  }
+                  onChange={(e) => setPolicy((p) => ({ ...p, blockUnknownSources: e.target.checked }))}
                   className="rounded border-slate-300 text-green-800 focus:ring-green-800"
                 />
                 <span>Block Unknown Sources (Sideloading)</span>
               </label>
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className="flex items-center gap-2 cursor-pointer text-slate-700">
                 <input
                   type="checkbox"
                   checked={policy.alwaysOnVpnLockdown}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, alwaysOnVpnLockdown: e.target.checked }))
-                  }
+                  onChange={(e) => setPolicy((p) => ({ ...p, alwaysOnVpnLockdown: e.target.checked }))}
                   className="rounded border-slate-300 text-green-800 focus:ring-green-800"
                 />
                 <span>VPN Lockdown (Block Non-VPN Traffic)</span>
               </label>
             </div>
-          </div>
 
-          {/* Hardware & System Restrictions */}
-          <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Hardware &amp; System Restrictions
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <p className="font-semibold text-slate-700">Keyguard Disabled Features</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
+                {KEYGUARD_FLAGS.map(([field, label]) => (
+                  <label key={field} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(policy[field])}
+                      onChange={(e) => setPolicy((p) => ({ ...p, [field]: e.target.checked }))}
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-200">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Lock Screen Message (max 240 chars)</label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={policy.lockScreenMessage}
+                  onChange={(e) => setPolicy((p) => ({ ...p, lockScreenMessage: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Short Support Message (max 200 chars)</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={policy.shortSupportMessage}
+                  onChange={(e) => setPolicy((p) => ({ ...p, shortSupportMessage: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Long Support Message (max 1000 chars)</label>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={policy.longSupportMessage}
+                  onChange={(e) => setPolicy((p) => ({ ...p, longSupportMessage: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* All Hardware, Network & System Restrictions */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 text-xs">
+            <h3 className="text-sm font-bold text-slate-900">
+              Hardware, Network &amp; System Restrictions (47 Controls)
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
+
+            <div>
+              <p className="font-semibold text-slate-700 mb-2">Core Device Restrictions</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
+                {CORE_RESTRICTIONS.map(([field, label]) => (
+                  <label key={field} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(policy[field])}
+                      onChange={(e) => setPolicy((p) => ({ ...p, [field]: e.target.checked }))}
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200">
+              <p className="font-semibold text-slate-700 mb-2">Extended UserManager Restrictions</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
+                {EXTENDED_RESTRICTIONS.map(([field, label]) => (
+                  <label key={field} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(policy[field])}
+                      onChange={(e) => setPolicy((p) => ({ ...p, [field]: e.target.checked }))}
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <p className="font-semibold text-slate-700">Enterprise Security, Logging, Radio &amp; Time</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
+                {ENTERPRISE_FLAGS.map(([field, label]) => (
+                  <label key={field} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(policy[field])}
+                      onChange={(e) => setPolicy((p) => ({ ...p, [field]: e.target.checked }))}
+                      className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Location Mode</label>
+                  <select
+                    value={policy.locationMode}
+                    onChange={(e) =>
+                      setPolicy((p) => ({ ...p, locationMode: e.target.value as DirectDpcPolicy['locationMode'] }))
+                    }
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="LOCATION_MODE_UNSPECIFIED">Unspecified</option>
+                    <option value="LOCATION_USER_CHOICE">User Choice</option>
+                    <option value="LOCATION_ENFORCED">Enforce On</option>
+                    <option value="LOCATION_DISABLED">Disabled</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Wi-Fi Min Security (API 33+)</label>
+                  <select
+                    value={policy.wifiMinimumSecurityLevel}
+                    onChange={(e) =>
+                      setPolicy((p) => ({ ...p, wifiMinimumSecurityLevel: Number(e.target.value) }))
+                    }
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value={0}>Any (Open allowed)</option>
+                    <option value={1}>WPA2 Personal+</option>
+                    <option value={2}>WPA2 Enterprise+</option>
+                    <option value={3}>WPA3 Enterprise 192-bit</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">MTE Policy (API 34+)</label>
+                  <select
+                    value={policy.mtePolicy}
+                    onChange={(e) => setPolicy((p) => ({ ...p, mtePolicy: Number(e.target.value) }))}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value={0}>Not Controlled</option>
+                    <option value={1}>Enabled</option>
+                    <option value={2}>Disabled</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Preferred Time Zone</label>
+                  <input
+                    type="text"
+                    placeholder="Europe/London"
+                    value={policy.preferredTimeZone}
+                    onChange={(e) => setPolicy((p) => ({ ...p, preferredTimeZone: e.target.value }))}
+                    className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Kiosk, Updates, Wallpaper & OTA */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-slate-900">
+              Kiosk Mode, System Updates, Wallpaper &amp; Silent OTA Self-Update
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Kiosk App Package Name</label>
+                <input
+                  type="text"
+                  placeholder="com.android.chrome"
+                  value={policy.kioskPackageName}
+                  onChange={(e) => setPolicy((p) => ({ ...p, kioskPackageName: e.target.value }))}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Custom Wallpaper URL (HTTPS PNG/JPG)</label>
+                <input
+                  type="url"
+                  placeholder="https://example.com/wallpaper.png"
+                  value={policy.wallpaperUrl}
+                  onChange={(e) => setPolicy((p) => ({ ...p, wallpaperUrl: e.target.value }))}
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {previewWallpaperUrl && (
+              <div className="flex items-center gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <img
+                  src={previewWallpaperUrl}
+                  alt="Wallpaper preview"
+                  className="w-20 h-14 object-cover rounded border border-slate-200 bg-white shrink-0"
+                />
+                <span className="font-mono text-[11px] text-slate-600 truncate">{previewWallpaperUrl}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
               {(
                 [
-                  ['cameraDisabled', 'Disable Camera'],
-                  ['usbFileTransferDisabled', 'Block USB File Transfer'],
-                  ['screenCaptureDisabled', 'Block Screenshots'],
-                  ['setWallpaperDisabled', 'Lock Wallpaper Changes'],
-                  ['factoryResetDisabled', 'Disable Factory Reset'],
-                  ['installAppsDisabled', 'Block User App Installs'],
-                  ['uninstallAppsDisabled', 'Block App Uninstalls'],
-                  ['debuggingFeaturesAllowed', 'Allow USB Debugging (ADB)'],
-                  ['bluetoothDisabled', 'Disable Bluetooth'],
-                  ['wifiConfigDisabled', 'Lock Wi-Fi Configuration'],
-                  ['tetheringConfigDisabled', 'Disable Hotspot / Tethering'],
-                  ['mountPhysicalMediaDisabled', 'Block SD Card / USB Media'],
-                  ['safeBootDisabled', 'Disable Safe Boot'],
-                  ['outgoingBeamDisabled', 'Disable NFC Beam'],
-                  ['smsDisabled', 'Disable SMS'],
-                  ['outgoingCallsDisabled', 'Disable Outgoing Calls'],
-                  ['adjustVolumeDisabled', 'Lock Volume Adjustment'],
-                  ['addUserDisabled', 'Disable Adding Users'],
-                  ['removeUserDisabled', 'Disable Removing Users'],
-                  ['modifyAccountsDisabled', 'Lock Account Changes'],
-                  ['statusBarDisabled', 'Disable Status Bar'],
+                  ['kioskDisablePowerMenu', 'Kiosk: Disable Power Menu'],
+                  ['kioskDisableStatusBar', 'Kiosk: Restrict Status Bar'],
+                  ['kioskEnableHome', 'Kiosk: Allow Home Button'],
+                  ['kioskEnableOverview', 'Kiosk: Allow Overview'],
+                  ['kioskEnableNotifications', 'Kiosk: Allow Notifications'],
+                  ['kioskEnableKeyguard', 'Kiosk: Allow Keyguard'],
+                  ['stayOnPluggedIn', 'Stay Awake While Plugged In'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="flex items-center gap-2 cursor-pointer">
@@ -720,32 +1301,8 @@ export function DirectAndroidMdmPanel() {
                 </label>
               ))}
             </div>
-            <div className="pt-1">
-              <label className="block font-medium text-slate-700 mb-1">Location Mode</label>
-              <select
-                value={policy.locationMode}
-                onChange={(e) =>
-                  setPolicy((p) => ({
-                    ...p,
-                    locationMode: e.target.value as DirectDpcPolicy['locationMode'],
-                  }))
-                }
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-              >
-                <option value="LOCATION_MODE_UNSPECIFIED">Unspecified</option>
-                <option value="LOCATION_USER_CHOICE">User Choice</option>
-                <option value="LOCATION_ENFORCED">Enforce On</option>
-                <option value="LOCATION_DISABLED">Disabled</option>
-              </select>
-            </div>
-          </div>
 
-          {/* Updates & Power */}
-          <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Updates &amp; Power
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">System Update Mode</label>
                 <select
@@ -760,162 +1317,41 @@ export function DirectAndroidMdmPanel() {
                 >
                   <option value="SYSTEM_UPDATE_TYPE_UNSPECIFIED">Unspecified</option>
                   <option value="AUTOMATIC">Automatic (ASAP)</option>
-                  <option value="WINDOWED">Windowed (Maintenance)</option>
-                  <option value="POSTPONE">Postpone (Up to 30 days)</option>
+                  <option value="WINDOWED">Windowed</option>
+                  <option value="POSTPONE">Postpone (30 days)</option>
                 </select>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer text-slate-700 py-2">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Window Start (min from midnight)</label>
                 <input
-                  type="checkbox"
-                  checked={policy.stayOnPluggedIn}
+                  type="number"
+                  min={0}
+                  max={1439}
+                  value={policy.systemUpdateWindowStartMin}
                   onChange={(e) =>
-                    setPolicy((p) => ({ ...p, stayOnPluggedIn: e.target.checked }))
+                    setPolicy((p) => ({ ...p, systemUpdateWindowStartMin: Number(e.target.value) }))
                   }
-                  className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
                 />
-                <span>Stay Awake While Plugged In</span>
-              </label>
-            </div>
-          </div>
-
-          {/* Wallpaper, Kiosk, Apps & Messages */}
-          <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Wallpaper, Kiosk, Apps &amp; Messages
-            </h3>
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Custom Wallpaper URL (All Android Brands, HTTPS PNG/JPG)
-              </label>
-              <input
-                type="url"
-                placeholder="https://example.com/company-wallpaper.png"
-                value={policy.wallpaperUrl}
-                onChange={(e) => setPolicy((p) => ({ ...p, wallpaperUrl: e.target.value }))}
-                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-              />
-              {previewWallpaperUrl && (
-                <div className="mt-2 flex items-center gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
-                  <img
-                    src={previewWallpaperUrl}
-                    alt="Direct DPC wallpaper preview"
-                    className="w-20 h-14 object-cover rounded border border-slate-200 bg-white shrink-0"
-                  />
-                  <span className="font-mono text-[11px] text-slate-600 truncate">
-                    Applied directly via Android <span className="font-semibold">WallpaperManager</span> on home &amp; lock screens.
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Kiosk App Package Name (optional)
-              </label>
-              <input
-                type="text"
-                placeholder="com.android.chrome"
-                value={policy.kioskPackageName}
-                onChange={(e) => setPolicy((p) => ({ ...p, kioskPackageName: e.target.value }))}
-                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
-              <label className="flex items-center gap-2 cursor-pointer">
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Window End (min from midnight)</label>
                 <input
-                  type="checkbox"
-                  checked={policy.kioskDisablePowerMenu}
+                  type="number"
+                  min={0}
+                  max={1439}
+                  value={policy.systemUpdateWindowEndMin}
                   onChange={(e) =>
-                    setPolicy((p) => ({ ...p, kioskDisablePowerMenu: e.target.checked }))
+                    setPolicy((p) => ({ ...p, systemUpdateWindowEndMin: Number(e.target.value) }))
                   }
-                  className="rounded border-slate-300 text-green-800 focus:ring-green-800"
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg tabular-nums"
                 />
-                <span>Kiosk: Disable Power Menu</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={policy.kioskDisableStatusBar}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, kioskDisableStatusBar: e.target.checked }))
-                  }
-                  className="rounded border-slate-300 text-green-800 focus:ring-green-800"
-                />
-                <span>Kiosk: Restrict Status Bar</span>
-              </label>
+              </div>
             </div>
 
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Blocked App Packages (comma or newline separated — hidden via setApplicationHidden)
-              </label>
-              <textarea
-                rows={2}
-                placeholder="com.zhiliaoapp.musically, com.facebook.katana"
-                value={blockedAppsInput}
-                onChange={(e) => setBlockedAppsInput(e.target.value)}
-                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Silent Install APK URLs (one HTTPS URL per line, optional)
-              </label>
-              <textarea
-                rows={2}
-                placeholder="https://your-host.example/app.apk"
-                value={apkUrlsInput}
-                onChange={(e) => setApkUrlsInput(e.target.value)}
-                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Lock Screen Message (optional, max 240 chars)
-              </label>
-              <input
-                type="text"
-                maxLength={240}
-                placeholder="Property of PWX Global. If found, contact IT support."
-                value={policy.lockScreenMessage}
-                onChange={(e) => setPolicy((p) => ({ ...p, lockScreenMessage: e.target.value }))}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Short Support Message (optional, max 200 chars)
-              </label>
-              <input
-                type="text"
-                maxLength={200}
-                placeholder="Managed by PWX Global IT — support@pwxglobal.co.uk"
-                value={policy.shortSupportMessage}
-                onChange={(e) => setPolicy((p) => ({ ...p, shortSupportMessage: e.target.value }))}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
-
-          {/* Silent OTA Agent Self-Update */}
-          <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Silent Agent OTA Self-Update (No Re-Enroll)
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Push new agent code silently to already-enrolled devices. Must be signed with the <strong>same keystore</strong> and a higher <span className="font-mono">VERSION_CODE</span>.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
               <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">
-                  Latest Agent APK URL (HTTPS)
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">OTA Agent APK URL (HTTPS)</label>
                 <input
                   type="url"
                   placeholder="https://github.com/you/repo/releases/download/latest/app-release.apk"
@@ -925,9 +1361,7 @@ export function DirectAndroidMdmPanel() {
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Target Version Code
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">Target Version Code</label>
                 <input
                   type="number"
                   min={0}
@@ -940,262 +1374,189 @@ export function DirectAndroidMdmPanel() {
                 />
               </div>
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50"
-          >
-            {saving ? 'Saving...' : 'Save Direct Policy'}
-          </button>
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2.5 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50"
+              >
+                {saving ? 'Saving Policy...' : 'Save Full DevicePolicyManager Policy'}
+              </button>
+            </div>
+          </section>
         </form>
+      )}
 
-        {/* Step 3: Zero-Quota Device Owner QR Provisioner */}
-        <form
-          onSubmit={handleGenerateQr}
-          className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-        >
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              3. Direct Device Owner QR Code (No Quota)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Generates Google&apos;s standard AOSP provisioning QR code pointing straight at your own <span className="font-mono">.apk</span>.
+      {/* SUB-TAB 2: CUSTOM DPM SCRIPTS */}
+      {subTab === 'scripts' && (
+        <DirectDpcScriptsSection
+          scripts={scripts}
+          logs={scriptLogs}
+          allowedActions={allowedActions}
+          devices={devices}
+          getIdToken={getIdToken}
+          onRefresh={loadAll}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* SUB-TAB 3: QR PROVISIONING & GITHUB APK BUILD */}
+      {subTab === 'qr' && (
+        <form onSubmit={handleGenerateQr} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-slate-900">
+              Device Owner QR Provisioning &amp; GitHub Actions Auto-Build
+            </h3>
+            <p className="text-xs text-slate-500">
+              Every push to <span className="font-mono">main</span> touching <span className="font-mono">android-dpc/**</span>, <span className="font-mono">server/directDpc.ts</span>, or <span className="font-mono">build-android-dpc.yml</span> (or a <span className="font-mono">pwx-publish</span> repository dispatch) builds a new APK automatically and publishes it to <strong>Releases → latest</strong>.
             </p>
           </div>
 
-          {/* Direct APK Hosting on This Site */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-slate-900">Auto-Sync APK from GitHub (Zero URLs Needed)</p>
-                  <p className="text-[11px] text-slate-500">
-                    Pulls your latest built <span className="font-mono">.apk</span> straight onto this site, computes the checksum, and auto-fills the QR code &amp; OTA update policy.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={githubRepo}
-                  onChange={(e) => setGithubRepo(e.target.value)}
-                  placeholder="owner/repo"
-                  className="flex-1 px-3 py-1.5 font-mono bg-white border border-slate-300 rounded-md"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleSyncGithubApk()}
-                  disabled={syncingGithub || !githubRepo.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-green-800 rounded-md hover:bg-green-900 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingGithub ? 'animate-spin' : ''}`} />
-                  <span>{syncingGithub ? 'Syncing...' : 'Sync Latest Build'}</span>
-                </button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={githubRepo}
+                onChange={(e) => setGithubRepo(e.target.value)}
+                placeholder="owner/repo"
+                className="flex-1 px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+              />
+              <input
+                type="password"
+                value={githubToken}
+                onChange={(e) => setGithubToken(e.target.value)}
+                placeholder="Optional GitHub token (private repo)"
+                className="flex-1 px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+              />
+              <button
+                type="button"
+                disabled={syncingGithub}
+                onClick={() => void handleSyncGithubApk()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingGithub ? 'animate-spin' : ''}`} />
+                <span>{syncingGithub ? 'Syncing...' : 'Sync Latest Build'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+              <span className="text-[11px] text-slate-600">
+                Or upload a local <span className="font-mono">.apk</span> directly to this server (auto-computes SHA-256 package checksum).
+              </span>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingApk ? 'Uploading...' : 'Upload .APK'}</span>
+                  <input
+                    type="file"
+                    accept=".apk,application/vnd.android.package-archive"
+                    className="hidden"
+                    disabled={uploadingApk}
+                    onChange={(e) => void handleUploadApk(e)}
+                  />
+                </label>
+                {hostedApk && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteApk()}
+                    className="px-2.5 py-1.5 font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+                  >
+                    Remove
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-semibold text-slate-800">Or Upload a Local .APK Directly</p>
-                <p className="text-[11px] text-slate-500">
-                  Hosts your <span className="font-mono">.apk</span> on this site with an auto-computed Android SHA-256 checksum.
-                </p>
-              </div>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingApk ? 'Uploading...' : hostedApk ? 'Replace .APK' : 'Upload .APK'}</span>
-                <input
-                  type="file"
-                  accept=".apk,application/vnd.android.package-archive"
-                  onChange={(e) => void handleUploadApk(e)}
-                  disabled={uploadingApk}
-                  className="hidden"
-                />
-              </label>
-            </div>
-            {hostedApk && (
-              <div className="pt-2 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-700">
-                  <span className="truncate">{hostedApk.downloadUrl}</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('hostedApkUrl', hostedApk.downloadUrl)}
-                    className="inline-flex items-center gap-1 px-2 py-1 font-sans font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 shrink-0"
-                  >
-                    {copiedKey === 'hostedApkUrl' ? (
-                      <>
-                        <Check className="w-3 h-3 text-green-800" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy URL</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                  <span className="tabular-nums">
-                    {(hostedApk.sizeBytes / (1024 * 1024)).toFixed(2)} MB · Uploaded {formatIsoDate(hostedApk.uploadedAtIso)}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPolicy((p) => ({ ...p, agentUpdateUrl: hostedApk.downloadUrl }));
-                        setFeedback({
-                          type: 'ok',
-                          text: 'Copied your hosted APK URL into Silent Agent OTA Self-Update. Set the Target Version Code and click Save Direct Policy.',
-                        });
-                      }}
-                      className="font-semibold text-green-800 hover:underline"
-                    >
-                      Use for OTA Updates
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteApk()}
-                      className="font-semibold text-red-700 hover:underline"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
             {uploadToken && (
-              <div className="pt-2.5 border-t border-slate-200 space-y-2">
-                <p className="text-[11px] font-semibold text-slate-800">
-                  Auto-Sync from GitHub Actions (set these 2 repo secrets once)
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  GitHub will build the <span className="font-mono">.apk</span>, automatically upload it straight onto this site, and fill the QR link + checksum for you.
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('ghServerUrl', uploadServerUrl)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
-                  >
-                    {copiedKey === 'ghServerUrl' ? (
-                      <>
-                        <Check className="w-3 h-3 text-green-800" />
-                        <span>Copied PWX_SERVER_URL</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy PWX_SERVER_URL</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('ghUploadToken', uploadToken)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
-                  >
-                    {copiedKey === 'ghUploadToken' ? (
-                      <>
-                        <Check className="w-3 h-3 text-green-800" />
-                        <span>Copied PWX_APK_UPLOAD_TOKEN</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copy PWX_APK_UPLOAD_TOKEN</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+              <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono truncate">
+                  GitHub auto-upload secret <span className="font-semibold">PWX_SERVER_URL</span>: {uploadServerUrl || serverOrigin}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('uploadToken', uploadToken)}
+                  className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>{copiedKey === 'uploadToken' ? 'Copied Token' : 'Copy Upload Token'}</span>
+                </button>
               </div>
             )}
           </div>
 
-          <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Hosted Agent APK URL (HTTPS)
-              </label>
+              <label className="block font-medium text-slate-700 mb-1">Hosted Agent APK URL (HTTPS)</label>
               <input
                 type="url"
-                required
-                placeholder="Upload an .apk above or paste any direct HTTPS .apk link"
+                placeholder="https://github.com/owner/repo/releases/download/latest/app-debug.apk"
                 value={apkDownloadUrl}
                 onChange={(e) => setApkDownloadUrl(e.target.value)}
                 className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                <label className="font-medium text-slate-700">
-                  {checksumMode === 'package'
-                    ? 'Package File SHA-256 Checksum (auto-computed)'
-                    : 'Signing Cert SHA-256 Checksum (Base64 / Hex)'}
-                </label>
+              <label className="block font-medium text-slate-700 mb-1">
+                Backend API Check-In URL (set if UI is hosted on Cloudflare static host)
+              </label>
+              <input
+                type="url"
+                placeholder="https://your-express-backend.example"
+                value={serverOrigin}
+                onChange={(e) => setServerOrigin(e.target.value)}
+                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="font-medium text-slate-700">SHA-256 Checksum (Hex, Base64, or URL-safe Base64)</label>
                 <div className="inline-flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setChecksumMode('package');
-                      if (hostedApk) setSignatureChecksum(hostedApk.packageChecksum);
-                    }}
-                    className={`font-semibold ${checksumMode === 'package' ? 'text-green-800 underline' : 'text-slate-500 hover:text-slate-800'}`}
-                  >
-                    Package SHA-256
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setChecksumMode('signature');
-                      if (hostedApk?.signatureChecksum) setSignatureChecksum(hostedApk.signatureChecksum);
-                    }}
-                    className={`font-semibold ${checksumMode === 'signature' ? 'text-green-800 underline' : 'text-slate-500 hover:text-slate-800'}`}
-                  >
-                    Signature SHA-256
-                  </button>
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={checksumMode === 'package'}
+                      onChange={() => setChecksumMode('package')}
+                    />
+                    <span>Package SHA-256</span>
+                  </label>
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={checksumMode === 'signature'}
+                      onChange={() => setChecksumMode('signature')}
+                    />
+                    <span>Signature SHA-256</span>
+                  </label>
                 </div>
               </div>
               <input
                 type="text"
-                required
-                placeholder={
-                  checksumMode === 'package'
-                    ? 'Auto-filled when you upload an .apk above'
-                    : 'Printed by GitHub Actions workflow summary'
-                }
                 value={signatureChecksum}
                 onChange={(e) => setSignatureChecksum(e.target.value)}
+                placeholder="6V5pCpXrUTKdMDqLjKJaxQOYbtWnuSapRCcGa4Hg-LQ"
                 className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Auto-Join Wi-Fi SSID (optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="Office-WiFi"
-                  value={wifiSsid}
-                  onChange={(e) => setWifiSsid(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Wi-Fi Password (optional)
-                </label>
-                <input
-                  type="password"
-                  placeholder="••••••••"
-                  value={wifiPassword}
-                  onChange={(e) => setWifiPassword(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Auto-Join Wi-Fi SSID (optional)</label>
+              <input
+                type="text"
+                placeholder="Office-WiFi"
+                value={wifiSsid}
+                onChange={(e) => setWifiSsid(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Wi-Fi Password (optional)</label>
+              <input
+                type="password"
+                placeholder="••••••••"
+                value={wifiPassword}
+                onChange={(e) => setWifiPassword(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+              />
             </div>
           </div>
 
@@ -1208,7 +1569,7 @@ export function DirectAndroidMdmPanel() {
           </button>
 
           {qrDataUrl && (
-            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-center gap-4">
+            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center gap-4">
               <img
                 src={qrDataUrl}
                 alt="Direct Android Device Owner QR code"
@@ -1217,7 +1578,7 @@ export function DirectAndroidMdmPanel() {
               <div className="space-y-2 text-xs min-w-0 flex-1 w-full">
                 <p className="font-semibold text-slate-900">Ready to scan</p>
                 <p className="text-slate-600">
-                  Factory-reset any Android 8+ device, tap the welcome screen <strong>6 times</strong>, and scan this QR code.
+                  Factory-reset any Android 8+ device, tap the welcome screen <strong>6 times</strong>, and scan this QR code. Provisioning injects your <span className="font-mono">server_url</span> and check-in token automatically.
                 </p>
                 <button
                   type="button"
@@ -1239,114 +1600,152 @@ export function DirectAndroidMdmPanel() {
               </div>
             </div>
           )}
-        </form>
-      </div>
 
-      {/* Step 4: Enrolled Direct Android Devices */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
-          <h2 className="text-sm font-bold text-slate-900">
-            Enrolled Direct Android Devices ({devices.length})
-          </h2>
-          {commands.length > 0 && (
-            <span className="text-xs text-slate-500 tabular-nums">
-              {commands.filter((c) => c.status === 'queued').length} queued command
-              {commands.filter((c) => c.status === 'queued').length === 1 ? '' : 's'}
-            </span>
-          )}
-        </div>
-        {devices.length === 0 ? (
-          <div className="py-12 px-6 text-center text-xs text-slate-500">
-            No Direct Android agents have checked in yet. Download the agent project above, scan the QR code, and enrolled devices will appear here automatically.
+          {/* Persistent Release Keystore Guide for Silent Updates Without Re-Enroll */}
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg space-y-2.5 text-xs text-amber-950">
+            <div className="font-bold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>One-Time Permanent Signing Key (Required to Update Without Re-Enrolling)</span>
+            </div>
+            <p>
+              Android only lets a Device Owner app update itself silently—<strong>with zero re-enrollment or factory reset</strong>—when every future APK is signed with the <strong>exact same keystore</strong> and a strictly higher <span className="font-mono">VERSION_CODE</span> (GitHub Actions automatically increments <span className="font-mono">github.run_number</span>). Without a permanent keystore secret, each debug build generates a new key and Android blocks the update.
+            </p>
+            <div className="bg-white border border-amber-200 rounded-md p-2.5 font-mono text-[11px] text-slate-800 space-y-1 overflow-x-auto">
+              <div>keytool -genkeypair -v -keystore pwx-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pwxmdm</div>
+              <div>base64 -w0 pwx-release.jks</div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span>
+                Add these 4 GitHub repository Secrets once: <span className="font-mono font-semibold">KEYSTORE_BASE64</span>, <span className="font-mono font-semibold">KEYSTORE_PASSWORD</span>, <span className="font-mono font-semibold">KEY_ALIAS</span>, <span className="font-mono font-semibold">KEY_PASSWORD</span>.
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopy(
+                    'keystoreCmd',
+                    'keytool -genkeypair -v -keystore pwx-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pwxmdm && base64 -w0 pwx-release.jks'
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-amber-950 bg-white border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedKey === 'keystoreCmd' ? 'Copied' : 'Copy Command'}</span>
+              </button>
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-500">
-                  <th className="py-2.5 px-4">Device / Model</th>
-                  <th className="py-2.5 px-4">OS Version</th>
-                  <th className="py-2.5 px-4">Battery</th>
-                  <th className="py-2.5 px-4">Last Sync</th>
-                  <th className="py-2.5 px-4 text-right">Remote Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {devices.map((dev) => (
-                  <tr key={dev.deviceId} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900">{dev.deviceName}</div>
-                      <div className="font-mono text-slate-500">{dev.deviceId}</div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-700">{dev.osVersion}</td>
-                    <td className="py-3 px-4 font-mono text-slate-700 tabular-nums">
-                      {dev.batteryPct !== null ? `${dev.batteryPct}%` : '—'}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-500 tabular-nums">
-                      {formatIsoDate(dev.lastCheckInIso)}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'LOCK')}
-                          className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          <Lock className="w-3 h-3" />
-                          <span>Lock</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'SET_WALLPAPER')}
-                          className="px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Wallpaper
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'INSTALL_APKS')}
-                          className="px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Apps
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'UPDATE_AGENT')}
-                          className="px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Update
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'REFRESH_POLICY')}
-                          className="px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Sync
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'REBOOT')}
-                          className="px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                        >
-                          Reboot
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQueueCommand(dev.deviceId, 'WIPE')}
-                          className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-red-800 bg-red-50 border border-red-200 rounded hover:bg-red-100"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Wipe</span>
-                        </button>
-                      </div>
-                    </td>
+        </form>
+      )}
+
+      {/* SUB-TAB 4: ENROLLED DEVICES */}
+      {subTab === 'devices' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Enrolled Direct Android Devices ({devices.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                Target OTA version: {policy.agentUpdateVersionCode > 0 ? `v${policy.agentUpdateVersionCode}` : 'Not set'} ·{' '}
+                {commands.filter((c) => c.status === 'queued').length} queued command
+                {commands.filter((c) => c.status === 'queued').length === 1 ? '' : 's'}
+              </p>
+            </div>
+            {devices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handlePushUpdateAllDevices()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Push Update to All Devices</span>
+              </button>
+            )}
+          </div>
+          {devices.length === 0 ? (
+            <div className="py-12 px-6 text-center text-xs text-slate-500">
+              No Direct Android agents have checked in yet. Scan your enrollment QR code on a factory-reset Android 8+ device to enroll it here.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-500">
+                    <th className="py-2.5 px-4">Device / Model</th>
+                    <th className="py-2.5 px-4">OS Version</th>
+                    <th className="py-2.5 px-4">Agent / OTA Status</th>
+                    <th className="py-2.5 px-4">Battery</th>
+                    <th className="py-2.5 px-4">Last Sync</th>
+                    <th className="py-2.5 px-4 text-right">Remote Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {devices.map((dev) => (
+                    <tr key={dev.deviceId} className="hover:bg-slate-50">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{dev.deviceName}</div>
+                        <div className="font-mono text-slate-500">{dev.deviceId}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-700">{dev.osVersion}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-mono text-slate-800 tabular-nums">
+                          {dev.agentVersionCode ? `v${dev.agentVersionCode}` : '—'}
+                        </div>
+                        {dev.lastUpdateStatus && (
+                          <div className="text-[11px] text-slate-500 max-w-[200px] truncate" title={dev.lastUpdateStatus}>
+                            {dev.lastUpdateStatus}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-700 tabular-nums">
+                        {dev.batteryPct !== null ? `${dev.batteryPct}%` : '—'}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-500 tabular-nums">
+                        {formatIsoDate(dev.lastCheckInIso)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex flex-wrap justify-end items-center gap-1">
+                          {(
+                            [
+                              ['LOCK', 'Lock'],
+                              ['HIDE_PLAY_STORE', 'Hide Play'],
+                              ['SHOW_PLAY_STORE', 'Show Play'],
+                              ['INSTALL_PLAY_APPS', 'Play Apps'],
+                              ['INSTALL_APKS', 'APKs'],
+                              ['SET_WALLPAPER', 'Wallpaper'],
+                              ['REFRESH_POLICY', 'Sync'],
+                              ['UPDATE_AGENT', 'Update'],
+                              ['BUGREPORT', 'Bugreport'],
+                              ['REBOOT', 'Reboot'],
+                            ] as Array<[DirectDpcCommandType, string]>
+                          ).map(([cmd, label]) => (
+                            <button
+                              key={cmd}
+                              type="button"
+                              onClick={() => void handleQueueCommand(dev.deviceId, cmd)}
+                              className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              {cmd === 'LOCK' && <Lock className="w-3 h-3" />}
+                              <span>{label}</span>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => void handleQueueCommand(dev.deviceId, 'WIPE')}
+                            className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-red-800 bg-red-50 border border-red-200 rounded hover:bg-red-100 whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Wipe</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
