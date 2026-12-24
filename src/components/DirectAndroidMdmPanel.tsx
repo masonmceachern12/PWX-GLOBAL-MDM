@@ -451,9 +451,16 @@ export function DirectAndroidMdmPanel({
         setBuildStatus(status);
         if (status.latestRelease) {
           const rel = status.latestRelease;
-          setApkDownloadUrl((prev) => prev || rel.downloadUrl);
+          const isStaleDebug = (url: string) =>
+            /\/releases\/download\/latest\/app-debug\.apk$/i.test(url.trim());
+          setApkDownloadUrl((prev) => {
+            if (!prev || (rel.fileName === 'app-release.apk' && isStaleDebug(prev))) {
+              return rel.downloadUrl;
+            }
+            return prev;
+          });
           setSignatureChecksum((prev) => {
-            if (prev) return prev;
+            if (prev && rel.fileName !== 'app-release.apk') return prev;
             if (rel.signatureChecksum) {
               setChecksumMode('signature');
               return rel.signatureChecksum;
@@ -465,15 +472,18 @@ export function DirectAndroidMdmPanel({
             return prev;
           });
           if (rel.versionCode > 0) {
-            setPolicy((p) =>
-              p.agentUpdateVersionCode >= rel.versionCode && p.agentUpdateUrl
-                ? p
-                : {
-                    ...p,
-                    agentUpdateUrl: rel.downloadUrl,
-                    agentUpdateVersionCode: rel.versionCode,
-                  }
-            );
+            setPolicy((p) => {
+              const shouldReplace =
+                !p.agentUpdateUrl ||
+                p.agentUpdateVersionCode < rel.versionCode ||
+                (rel.fileName === 'app-release.apk' && isStaleDebug(p.agentUpdateUrl));
+              if (!shouldReplace) return p;
+              return {
+                ...p,
+                agentUpdateUrl: rel.downloadUrl,
+                agentUpdateVersionCode: rel.versionCode,
+              };
+            });
           }
         }
       } catch {
@@ -658,7 +668,17 @@ export function DirectAndroidMdmPanel({
   const handleGenerateQr = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const cleanApkUrl = safeHttpsPreview(apkDownloadUrl);
+    let effectiveApkUrl = apkDownloadUrl.trim();
+    const latestRel = buildStatus?.latestRelease;
+    if (
+      latestRel &&
+      latestRel.fileName === 'app-release.apk' &&
+      /\/releases\/download\/latest\/app-debug\.apk$/i.test(effectiveApkUrl)
+    ) {
+      effectiveApkUrl = latestRel.downloadUrl;
+      setApkDownloadUrl(latestRel.downloadUrl);
+    }
+    const cleanApkUrl = safeHttpsPreview(effectiveApkUrl);
     const rawChecksum = signatureChecksum.trim();
     const hexOnly = rawChecksum.replace(/[:\s]/g, '');
     let cleanChecksum = '';

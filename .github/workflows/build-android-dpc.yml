@@ -145,6 +145,18 @@ jobs:
           name: pwx-global-mdm-agent-apk
           path: ${{ env.APK_PATH }}
 
+      - name: Remove Stale Opposite APK Asset from Latest Release
+        if: github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$APK_FILE" = "app-release.apk" ]; then
+            gh release delete-asset latest app-debug.apk --yes || true
+          else
+            gh release delete-asset latest app-release.apk --yes || true
+          fi
+
       - name: Publish Latest Release APK (Direct HTTPS URL)
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main'

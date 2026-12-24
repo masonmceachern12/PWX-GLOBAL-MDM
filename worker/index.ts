@@ -1699,14 +1699,21 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
       };
       const assets = Array.isArray(relJson.assets) ? relJson.assets : [];
-      const apkAsset = assets.find(
+      const relBody = String(relJson.body || '');
+      const urlFileMatch = relBody.match(/Direct APK URL:\s*\S+\/([^/\s]+\.apk)\b/i);
+      const preferredName = urlFileMatch ? urlFileMatch[1].toLowerCase() : '';
+      const apkAssets = assets.filter(
         (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
       );
+      const apkAsset =
+        (preferredName && apkAssets.find((a) => a.name!.toLowerCase() === preferredName)) ||
+        apkAssets.find((a) => a.name!.toLowerCase() === 'app-release.apk') ||
+        apkAssets.find((a) => a.name!.toLowerCase().includes('release')) ||
+        apkAssets[0];
       if (!apkAsset || !apkAsset.browser_download_url) {
         return jsonResponse({ error: 'Latest GitHub Release does not contain an .apk asset yet.' }, 404);
       }
 
-      const relBody = String(relJson.body || '');
       const verMatch =
         relBody.match(/VERSION_CODE:\s*(\d+)/i) ||
         String(relJson.name || '').match(/\(v(\d+)\)/i) ||
@@ -1851,11 +1858,18 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
         };
         const assets = Array.isArray(relJson.assets) ? relJson.assets : [];
-        const apkAsset = assets.find(
+        const relBody = String(relJson.body || '');
+        const urlFileMatch = relBody.match(/Direct APK URL:\s*\S+\/([^/\s]+\.apk)\b/i);
+        const preferredName = urlFileMatch ? urlFileMatch[1].toLowerCase() : '';
+        const apkAssets = assets.filter(
           (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
         );
+        const apkAsset =
+          (preferredName && apkAssets.find((a) => a.name!.toLowerCase() === preferredName)) ||
+          apkAssets.find((a) => a.name!.toLowerCase() === 'app-release.apk') ||
+          apkAssets.find((a) => a.name!.toLowerCase().includes('release')) ||
+          apkAssets[0];
         if (apkAsset && apkAsset.browser_download_url) {
-          const relBody = String(relJson.body || '');
           const verMatch =
             relBody.match(/VERSION_CODE:\s*(\d+)/i) ||
             String(relJson.name || '').match(/\(v(\d+)\)/i) ||
