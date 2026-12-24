@@ -1150,7 +1150,9 @@ export type DirectDpcCommandType =
   | 'CLEAR_APP_DATA'
   | 'BUGREPORT'
   | 'RUN_SCRIPT'
-  | 'UPDATE_AGENT';
+  | 'UPDATE_AGENT'
+  | 'REQUEST_REMOTE_SUPPORT'
+  | 'STOP_REMOTE_SUPPORT';
 
 export interface DirectDpcPolicy {
   ownerId: string;
@@ -2024,6 +2026,46 @@ export async function deleteDpcAppLogo(firebaseIdToken: string): Promise<void> {
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
   await parseApiJson<Record<string, unknown>>(res, 'Unable to remove MDM app image');
+}
+
+export interface DpcRemoteFrame {
+  imageBase64: string;
+  width: number;
+  height: number;
+  accessibilityEnabled: boolean;
+  updatedAtMs: number;
+  updatedAtIso: string;
+}
+
+export async function fetchDpcRemoteFrame(
+  firebaseIdToken: string,
+  deviceId: string
+): Promise<{ active: boolean; frame: DpcRemoteFrame | null }> {
+  const res = await fetchDpcApi(`/api/mdm/dpc/remote/frame/${encodeURIComponent(deviceId)}`, {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  return parseApiJson<{ active: boolean; frame: DpcRemoteFrame | null }>(
+    res,
+    'Unable to load remote screen frame'
+  );
+}
+
+export type DpcRemoteActionType = 'tap' | 'swipe' | 'back' | 'home' | 'recents' | 'stop';
+
+export async function sendDpcRemoteInput(
+  firebaseIdToken: string,
+  deviceId: string,
+  action: { type: DpcRemoteActionType; x?: number; y?: number; x2?: number; y2?: number }
+): Promise<void> {
+  const res = await fetchDpcApi(`/api/mdm/dpc/remote/input/${encodeURIComponent(deviceId)}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(action),
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to send remote input action');
 }
 
 

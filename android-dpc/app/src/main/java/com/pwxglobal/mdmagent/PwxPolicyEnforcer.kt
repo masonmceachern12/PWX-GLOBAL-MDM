@@ -790,6 +790,12 @@ object PwxPolicyEnforcer {
                     put("steps", steps)
                 }
             }
+            "REQUEST_REMOTE_SUPPORT" -> {
+                PwxRemoteService.showInviteNotification(context)
+            }
+            "STOP_REMOTE_SUPPORT" -> {
+                PwxRemoteService.stop(context)
+            }
             "ENABLE_SYSTEM_APP" -> {
                 val pkg = payload?.optString("packageName", "")?.trim().orEmpty()
                 if (pkg.isNotEmpty()) try { dpm.enableSystemApp(admin, pkg) } catch (_: Exception) {}

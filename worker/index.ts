@@ -15,7 +15,7 @@
 
 interface KVNamespaceLike {
   get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
 }
 
@@ -48,7 +48,9 @@ type DirectDpcCommandType =
   | 'CLEAR_APP_DATA'
   | 'BUGREPORT'
   | 'RUN_SCRIPT'
-  | 'UPDATE_AGENT';
+  | 'UPDATE_AGENT'
+  | 'REQUEST_REMOTE_SUPPORT'
+  | 'STOP_REMOTE_SUPPORT';
 
 interface DirectDpcPolicy {
   ownerId: string;
@@ -277,6 +279,8 @@ const ALLOWED_DIRECT_DPC_COMMANDS = new Set<DirectDpcCommandType>([
   'BUGREPORT',
   'RUN_SCRIPT',
   'UPDATE_AGENT',
+  'REQUEST_REMOTE_SUPPORT',
+  'STOP_REMOTE_SUPPORT',
 ]);
 
 const ALLOWED_DPM_SCRIPT_ACTIONS = new Set<string>([
@@ -1096,6 +1100,8 @@ const kWallpaperOwner = (ownerId: string) => `dpc:wallpaper:owner:${ownerId}`;
 const kWallpaperFile = (publicId: string) => `dpc:wallpaper:file:${publicId}`;
 const kAppLogoOwner = (ownerId: string) => `dpc:applogo:owner:${ownerId}`;
 const kAppLogoFile = (publicId: string) => `dpc:applogo:file:${publicId}`;
+const kRemoteFrame = (ownerId: string, deviceId: string) => `dpc:remote:frame:${ownerId}:${deviceId}`;
+const kRemoteActions = (ownerId: string, deviceId: string) => `dpc:remote:actions:${ownerId}:${deviceId}`;
 
 function detectImageMimeType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
   if (bytes.length < 12) return null;
@@ -1503,6 +1509,111 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       }
       if (added > 0) await kv.put(kScriptLogs(ownerId), JSON.stringify(list.slice(-300)));
       return jsonResponse({ ok: true, added });
+    }
+
+    // ---- Consent-Based Remote Support Relay (device Bearer token for frames; Firebase Auth for viewer/input) ----
+    if (path === '/api/mdm/dpc/remote/frame' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const body = await readJsonBody<{
+        deviceId?: unknown;
+        imageBase64?: unknown;
+        width?: unknown;
+        height?: unknown;
+        accessibilityEnabled?: unknown;
+      }>(request);
+      const cleanDevice =
+        typeof body.deviceId === 'string'
+          ? body.deviceId.trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 96)
+          : '';
+      const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+      if (!cleanDevice || !imageBase64 || imageBase64.length > 400_000 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
+        return jsonResponse({ error: 'Invalid remote frame payload.' }, 400);
+      }
+      const frameObj = {
+        imageBase64,
+        width: clampInt(body.width, 100, 1920, 540),
+        height: clampInt(body.height, 100, 2400, 960),
+        accessibilityEnabled: Boolean(body.accessibilityEnabled),
+        updatedAtMs: Date.now(),
+        updatedAtIso: new Date().toISOString(),
+      };
+      const actionsKey = kRemoteActions(ownerId, cleanDevice);
+      const pending = await kvReadJson<Array<Record<string, unknown>>>(kv, actionsKey, []);
+      await Promise.all([
+        kv.put(kRemoteFrame(ownerId, cleanDevice), JSON.stringify(frameObj), { expirationTtl: 60 }),
+        pending.length > 0 ? kv.delete(actionsKey) : Promise.resolve(),
+      ]);
+      return jsonResponse({ ok: true, actions: pending.slice(0, 20) });
+    }
+
+    const remoteFrameGetMatch = path.match(/^\/api\/mdm\/dpc\/remote\/frame\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (remoteFrameGetMatch && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const deviceId = remoteFrameGetMatch[1];
+      const frame = await kvReadJson<{
+        imageBase64: string;
+        width: number;
+        height: number;
+        accessibilityEnabled: boolean;
+        updatedAtMs: number;
+        updatedAtIso: string;
+      } | null>(kv, kRemoteFrame(uid, deviceId), null);
+      if (!frame || Date.now() - frame.updatedAtMs > 15_000) {
+        return jsonResponse({ active: false, frame: null });
+      }
+      return new Response(JSON.stringify({ active: true, frame }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    const remoteInputMatch = path.match(/^\/api\/mdm\/dpc\/remote\/input\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (remoteInputMatch && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const deviceId = remoteInputMatch[1];
+      const body = await readJsonBody<{
+        type?: unknown;
+        x?: unknown;
+        y?: unknown;
+        x2?: unknown;
+        y2?: unknown;
+      }>(request);
+      const type = String(body.type || '').trim();
+      const allowed = new Set(['tap', 'swipe', 'back', 'home', 'recents', 'stop']);
+      if (!allowed.has(type)) {
+        return jsonResponse({ error: 'Unsupported remote action type.' }, 400);
+      }
+      const norm = (v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+      };
+      const action: Record<string, unknown> = { type, ts: Date.now() };
+      if (type === 'tap') {
+        action.x = norm(body.x);
+        action.y = norm(body.y);
+      } else if (type === 'swipe') {
+        action.x = norm(body.x);
+        action.y = norm(body.y);
+        action.x2 = norm(body.x2);
+        action.y2 = norm(body.y2);
+      }
+      const actionsKey = kRemoteActions(uid, deviceId);
+      const existing = await kvReadJson<Array<Record<string, unknown>>>(kv, actionsKey, []);
+      existing.push(action);
+      await kv.put(actionsKey, JSON.stringify(existing.slice(-20)), { expirationTtl: 60 });
+      if (type === 'stop') {
+        await kv.delete(kRemoteFrame(uid, deviceId));
+      }
+      return jsonResponse({ ok: true, queued: existing.length });
     }
 
     // ---- Android Device Owner Sync Endpoint (called by phones every 15 min) ----

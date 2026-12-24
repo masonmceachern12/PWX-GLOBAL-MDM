@@ -58,6 +58,40 @@ jobs:
             echo "No KEYSTORE_BASE64 secrets set — building debug APK. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets once to enable silent OTA upgrades without re-enrolling."
           fi
 
+      - name: Bake Custom Home-Screen App Icon (optional)
+        working-directory: .
+        env:
+          APP_ICON_URL: ${{ vars.APP_ICON_URL || secrets.APP_ICON_URL }}
+        run: |
+          ICON_SRC=""
+          for f in android-dpc/custom-icon.png android-dpc/custom-icon.jpg android-dpc/custom-icon.jpeg android-dpc/custom-icon.webp; do
+            if [ -f "$f" ]; then
+              ICON_SRC="$f"
+              break
+            fi
+          done
+          if [ -z "$ICON_SRC" ] && [ -n "$APP_ICON_URL" ]; then
+            case "$APP_ICON_URL" in
+              https://*)
+                echo "Downloading custom app icon from APP_ICON_URL..."
+                if curl -f -sSL --max-filesize 2097152 --proto '=https' --proto-redir '=https' "$APP_ICON_URL" -o "$RUNNER_TEMP/custom-icon.img"; then
+                  ICON_SRC="$RUNNER_TEMP/custom-icon.img"
+                else
+                  echo "::warning::Could not download APP_ICON_URL (check Cloudflare Access bypass for /api/mdm/dpc/app-logo/). Continuing with default icon."
+                fi
+                ;;
+              *)
+                echo "::warning::APP_ICON_URL must start with https:// — skipping custom icon."
+                ;;
+            esac
+          fi
+          if [ -n "$ICON_SRC" ]; then
+            python3 -m pip install -q pillow
+            python3 android-dpc/scripts/bake_app_icon.py "$ICON_SRC"
+          else
+            echo "No custom home-screen icon configured (add android-dpc/custom-icon.png or set Actions variable APP_ICON_URL)."
+          fi
+
       - name: Build Android Device Owner APK
         env:
           VERSION_CODE: ${{ github.run_number }}

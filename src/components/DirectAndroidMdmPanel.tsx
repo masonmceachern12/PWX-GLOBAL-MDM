@@ -9,6 +9,7 @@ import {
   ExternalLink,
   KeyRound,
   Lock,
+  Monitor,
   QrCode,
   RefreshCw,
   Shield,
@@ -53,6 +54,7 @@ import {
 } from '../services/mdmApiService';
 import { formatIsoDate } from '../services/chromeAdminService';
 import { DirectDpcScriptsSection } from './DirectDpcScriptsSection';
+import { DirectAndroidRemoteModal } from './DirectAndroidRemoteModal';
 import {
   generateAndroidKeystore,
   type GeneratedAndroidKeystore,
@@ -335,6 +337,7 @@ export function DirectAndroidMdmPanel({
   const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
   const [enforcingWallpaper, setEnforcingWallpaper] = useState(false);
   const [uploadingAppLogo, setUploadingAppLogo] = useState(false);
+  const [remoteDevice, setRemoteDevice] = useState<MdmCheckinRecord | null>(null);
 
   const getIdToken = useCallback(async () => {
     if (!user) throw new Error('Sign in required.');
@@ -1867,15 +1870,90 @@ export function DirectAndroidMdmPanel({
                 </div>
               </div>
               {safeHttpsPreview(policy.agentLogoUrl || '') && (
-                <div className="flex items-center gap-3 pt-1">
-                  <img
-                    src={safeHttpsPreview(policy.agentLogoUrl || '')}
-                    alt="MDM App logo preview"
-                    className="w-12 h-12 object-contain rounded-lg border border-slate-200 bg-white p-1 shrink-0"
-                  />
-                  <span className="font-mono text-[11px] text-slate-600 truncate">
-                    {safeHttpsPreview(policy.agentLogoUrl || '')}
-                  </span>
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={safeHttpsPreview(policy.agentLogoUrl || '')}
+                      alt="MDM App logo preview"
+                      className="w-12 h-12 object-contain rounded-lg border border-slate-200 bg-white p-1 shrink-0"
+                    />
+                    <span className="font-mono text-[11px] text-slate-600 truncate">
+                      {safeHttpsPreview(policy.agentLogoUrl || '')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-2">
+                    <div className="text-[11px] text-slate-700 leading-relaxed">
+                      <strong>Want this as the home-screen app icon too?</strong> Android locks launcher icons inside the signed APK, so set the GitHub Actions variable{' '}
+                      <span className="font-mono font-semibold text-slate-900">APP_ICON_URL</span> to this URL once (or upload{' '}
+                      <span className="font-mono">android-dpc/custom-icon.png</span> to your repo). Every APK build will bake it in automatically and push over OTA.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('appIconUrl', safeHttpsPreview(policy.agentLogoUrl || ''))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedKey === 'appIconUrl' ? 'Copied Icon URL' : 'Copy Icon URL'}</span>
+                      </button>
+                      {/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(githubRepo.trim()) && (
+                        <a
+                          href={`https://github.com/${githubRepo.trim()}/settings/variables/actions/new`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-green-800 bg-green-50 border border-green-200 rounded hover:bg-green-100 whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Set APP_ICON_URL on GitHub</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const iconUrl = safeHttpsPreview(policy.agentLogoUrl || '');
+                          if (!iconUrl) return;
+                          try {
+                            const res = await fetch(iconUrl);
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            const blob = await res.blob();
+                            const imgBitmap = await createImageBitmap(blob);
+                            const canvas = document.createElement('canvas');
+                            canvas.width = 512;
+                            canvas.height = 512;
+                            const ctx = canvas.getContext('2d');
+                            if (!ctx) throw new Error('Canvas unavailable');
+                            ctx.fillStyle = '#FFFFFF';
+                            ctx.fillRect(0, 0, 512, 512);
+                            const scale = Math.min(440 / imgBitmap.width, 440 / imgBitmap.height);
+                            const w = Math.round(imgBitmap.width * scale);
+                            const h = Math.round(imgBitmap.height * scale);
+                            ctx.drawImage(imgBitmap, Math.round((512 - w) / 2), Math.round((512 - h) / 2), w, h);
+                            const pngBlob = await new Promise<Blob>((resolve, reject) =>
+                              canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png')
+                            );
+                            const a = document.createElement('a');
+                            a.href = URL.createObjectURL(pngBlob);
+                            a.download = 'custom-icon.png';
+                            a.click();
+                            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                            setFeedback({
+                              type: 'ok',
+                              text: 'Downloaded custom-icon.png (512×512). Put it at android-dpc/custom-icon.png in your repo to bake it into every APK.',
+                            });
+                          } catch {
+                            setFeedback({
+                              type: 'err',
+                              text: 'Could not download icon image directly in browser. Use Copy Icon URL and set APP_ICON_URL in GitHub Actions variables instead.',
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Download custom-icon.png</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -2517,6 +2595,14 @@ export function DirectAndroidMdmPanel({
                           ))}
                           <button
                             type="button"
+                            onClick={() => setRemoteDevice(dev)}
+                            className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-green-800 bg-green-50 border border-green-200 rounded hover:bg-green-100 whitespace-nowrap"
+                          >
+                            <Monitor className="w-3 h-3" />
+                            <span>Remote</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void handleQueueCommand(dev.deviceId, 'WIPE')}
                             className="inline-flex items-center gap-1 px-2 py-1 font-semibold text-red-800 bg-red-50 border border-red-200 rounded hover:bg-red-100 whitespace-nowrap"
                           >
@@ -2532,6 +2618,13 @@ export function DirectAndroidMdmPanel({
             </div>
           )}
         </section>
+      )}
+      {remoteDevice && (
+        <DirectAndroidRemoteModal
+          device={remoteDevice}
+          getIdToken={getIdToken}
+          onClose={() => setRemoteDevice(null)}
+        />
       )}
     </div>
   );
