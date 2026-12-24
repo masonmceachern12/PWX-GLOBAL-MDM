@@ -6,10 +6,6 @@ on:
     types: [ pwx-publish ]
   push:
     branches: [ main ]
-    paths:
-      - 'android-dpc/**'
-      - 'server/directDpc.ts'
-      - '.github/workflows/build-android-dpc.yml'
 
 permissions:
   contents: write

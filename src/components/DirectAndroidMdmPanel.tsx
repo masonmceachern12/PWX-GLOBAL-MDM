@@ -31,7 +31,6 @@ import {
   saveDirectDpcPolicy,
   setDpcApiBaseUrl,
   syncHostedDpcApkFromGithub,
-  triggerGithubDpcBuild,
   uploadHostedDpcApk,
   type DirectDpcCommand,
   type DirectDpcCommandType,
@@ -263,7 +262,6 @@ export function DirectAndroidMdmPanel({
   const [subTab, setSubTab] = useState<PanelSubTab>('policies');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [triggeringBuild, setTriggeringBuild] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [staticHostMode, setStaticHostMode] = useState(false);
@@ -487,41 +485,6 @@ export function DirectAndroidMdmPanel({
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
     } catch {
       // Ignore clipboard failure
-    }
-  };
-
-  const handleTriggerGithubBuild = async () => {
-    if (!user) return;
-    setTriggeringBuild(true);
-    setFeedback(null);
-    try {
-      const idToken = await user.getIdToken();
-      const result = await triggerGithubDpcBuild(
-        idToken,
-        githubRepo,
-        githubToken.trim() || undefined
-      );
-      if (result.ok) {
-        setFeedback({
-          type: 'ok',
-          text: 'Triggered GitHub Actions APK build. Watching build status automatically below...',
-        });
-        setSubTab('qr');
-        window.setTimeout(() => void checkGithubBuild(true), 2500);
-      } else {
-        setSubTab('qr');
-        setFeedback({
-          type: 'err',
-          text: result.error || 'Could not trigger GitHub Actions build.',
-        });
-      }
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to trigger GitHub build.',
-      });
-    } finally {
-      setTriggeringBuild(false);
     }
   };
 
@@ -946,13 +909,26 @@ export function DirectAndroidMdmPanel({
             </button>
             <button
               type="button"
-              onClick={() => void handleTriggerGithubBuild()}
-              disabled={triggeringBuild}
+              disabled={syncingGithub}
+              onClick={() => {
+                setSubTab('qr');
+                void handleSyncGithubApk();
+                void checkGithubBuild(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${triggeringBuild ? 'animate-spin' : ''}`} />
-              <span>{triggeringBuild ? 'Starting Build...' : 'Build APK on GitHub'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingGithub ? 'animate-spin' : ''}`} />
+              <span>{syncingGithub ? 'Syncing APK...' : 'Sync Latest APK'}</span>
             </button>
+            <a
+              href={`https://github.com/${githubRepo.trim()}/actions/workflows/build-android-dpc.yml`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+            >
+              <span>GitHub Builds</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
         </div>
 
@@ -1630,7 +1606,7 @@ export function DirectAndroidMdmPanel({
               Device Owner QR Provisioning &amp; GitHub Actions Auto-Build
             </h3>
             <p className="text-xs text-slate-500">
-              Every push to <span className="font-mono">main</span> touching <span className="font-mono">android-dpc/**</span>, <span className="font-mono">server/directDpc.ts</span>, or <span className="font-mono">build-android-dpc.yml</span> (or a <span className="font-mono">pwx-publish</span> repository dispatch) builds a new APK automatically and publishes it to <strong>Releases → latest</strong>.
+              Every push to <span className="font-mono">main</span> builds a fresh APK on GitHub Actions automatically (zero tokens needed) and publishes it to <strong>Releases → latest</strong>. This dashboard detects and fills the newest build automatically.
             </p>
           </div>
 
@@ -1706,7 +1682,7 @@ export function DirectAndroidMdmPanel({
                 type="password"
                 value={githubToken}
                 onChange={(e) => setGithubToken(e.target.value)}
-                placeholder="Optional GitHub token (trigger builds / private repo)"
+                placeholder="Optional GitHub token (private repos only)"
                 className="flex-1 px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
               />
               <button
