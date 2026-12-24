@@ -2496,6 +2496,7 @@ export function DirectAndroidMdmPanel({
                               ['HIDE_PLAY_STORE', 'Hide Play'],
                               ['SHOW_PLAY_STORE', 'Show Play'],
                               ['INSTALL_PLAY_APPS', 'Play Apps'],
+                              ['UPDATE_ALL_PLAY_APPS', 'Update All'],
                               ['INSTALL_APKS', 'APKs'],
                               ['SET_WALLPAPER', 'Wallpaper'],
                               ['REFRESH_POLICY', 'Sync'],

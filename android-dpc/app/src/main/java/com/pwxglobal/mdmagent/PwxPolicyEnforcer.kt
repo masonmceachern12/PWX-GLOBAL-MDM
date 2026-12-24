@@ -755,6 +755,41 @@ object PwxPolicyEnforcer {
                     put("steps", steps)
                 }
             }
+            "UPDATE_ALL_PLAY_APPS" -> {
+                val dispenser = policy?.optString("auroraDispenserUrl", "")?.trim().orEmpty()
+                val steps = JSONArray()
+                if (!dispenser.startsWith("https://")) {
+                    val err = "No HTTPS Aurora dispenser URL saved in policy."
+                    PwxConfig.setLastPlayStatus(context, err)
+                    steps.put(JSONObject().apply {
+                        put("index", 0)
+                        put("action", "UPDATE_ALL_PLAY_APPS")
+                        put("status", "error")
+                        put("message", err)
+                    })
+                    return JSONObject().apply {
+                        put("scriptId", "aurora_update_all")
+                        put("scriptName", "Aurora Update All Apps")
+                        put("ok", false)
+                        put("steps", steps)
+                    }
+                }
+                val res = PlayStoreInstaller.updateAllOutdatedApps(context, dispenser)
+                res.forEachIndexed { idx, r ->
+                    steps.put(JSONObject().apply {
+                        put("index", idx)
+                        put("action", "updatePlayApp(${r.packageName})")
+                        put("status", if (r.ok) "ok" else "error")
+                        put("message", r.message)
+                    })
+                }
+                return JSONObject().apply {
+                    put("scriptId", "aurora_update_all")
+                    put("scriptName", "Aurora Update All Apps")
+                    put("ok", res.isNotEmpty() && res.all { it.ok })
+                    put("steps", steps)
+                }
+            }
             "ENABLE_SYSTEM_APP" -> {
                 val pkg = payload?.optString("packageName", "")?.trim().orEmpty()
                 if (pkg.isNotEmpty()) try { dpm.enableSystemApp(admin, pkg) } catch (_: Exception) {}

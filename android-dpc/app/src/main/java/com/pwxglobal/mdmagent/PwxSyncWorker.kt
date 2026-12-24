@@ -81,7 +81,8 @@ class PwxSyncWorker(
                 commands?.optJSONObject(idx)?.optString("type") == "UPDATE_AGENT"
             }
             val hasExplicitPlayInstall = (0 until (commands?.length() ?: 0)).any { idx ->
-                commands?.optJSONObject(idx)?.optString("type") == "INSTALL_PLAY_APPS"
+                val t = commands?.optJSONObject(idx)?.optString("type")
+                t == "INSTALL_PLAY_APPS" || t == "UPDATE_ALL_PLAY_APPS"
             }
             val initialUpdateStatus = PwxConfig.lastUpdateStatus(applicationContext)
             if (policy != null) {

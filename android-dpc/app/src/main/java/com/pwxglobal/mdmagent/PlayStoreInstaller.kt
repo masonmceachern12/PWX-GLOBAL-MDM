@@ -4,10 +4,12 @@ import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.os.Build
 import com.aurora.gplayapi.DeviceManager
 import com.aurora.gplayapi.data.models.App
+import com.aurora.gplayapi.data.models.AuthData
 import com.aurora.gplayapi.data.models.File
 import com.aurora.gplayapi.helpers.AppDetailsHelper
 import com.aurora.gplayapi.helpers.AuthHelper
@@ -19,7 +21,7 @@ import java.util.Locale
 import java.util.Properties
 
 /**
- * Installs apps via Aurora OSS gplayapi 3.4.2 using a user-configured HTTPS token dispenser
+ * Installs and updates apps via Aurora OSS gplayapi 3.4.2 using a user-configured HTTPS token dispenser
  * (never stores Google Workspace passwords or credentials inside the APK).
  *
  * Patches the gplayapi device profile with the phone's real CPU ABIs, Android SDK level,
@@ -30,6 +32,7 @@ import java.util.Properties
 object PlayStoreInstaller {
     const val PLAY_STORE_PACKAGE = "com.android.vending"
     private const val MAX_HTTPS_REDIRECTS = 6
+    private const val BULK_DETAILS_BATCH_SIZE = 40
     private val auroraLock = Any()
 
     data class InstallResult(
@@ -55,17 +58,90 @@ object PlayStoreInstaller {
         }
     }
 
+    private fun authenticate(context: Context, dispenserUrl: String): Pair<AuthData?, String?> {
+        val cleanDispenser = dispenserUrl.trim().trimEnd('/')
+        if (!cleanDispenser.startsWith("https://")) {
+            return null to "No HTTPS Aurora dispenser URL configured in policy."
+        }
+        PwxConfig.setLastPlayStatus(context, "Fetching Aurora token...")
+        val authJson = try {
+            fetchDispenserAuth(context, cleanDispenser)
+        } catch (t: Throwable) {
+            return null to "Dispenser failed: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+        }
+        val email = authJson.optString("email", "").trim()
+        val aasToken = authJson.optString(
+            "aasToken",
+            authJson.optString("aas_token", authJson.optString("auth", ""))
+        ).trim()
+        if (email.isBlank() || aasToken.isBlank()) {
+            return null to "Dispenser JSON missing email or aasToken/auth."
+        }
+        PwxConfig.setLastPlayStatus(context, "Authenticating with Google Play...")
+        return try {
+            val deviceProps = loadDeviceProperties(context)
+            val authData = AuthHelper.build(
+                email = email,
+                token = aasToken,
+                tokenType = AuthHelper.Token.AAS,
+                isAnonymous = false,
+                properties = deviceProps,
+                locale = Locale.getDefault()
+            )
+            authData to null
+        } catch (t: Throwable) {
+            val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
+            null to "Play auth failed: ${t.javaClass.simpleName}: $detail"
+        }
+    }
+
+    private fun installResolvedApp(
+        context: Context,
+        appDetailsHelper: AppDetailsHelper,
+        purchaseHelper: PurchaseHelper,
+        app: App,
+        versionNote: String = ""
+    ): InstallResult {
+        val pkg = app.packageName
+        val bundles = mutableListOf<PackageBundle>()
+
+        // Resolve required shared static libraries (e.g. TrichromeLibrary for Chrome)
+        for (dep in app.dependencies.dependentLibraries) {
+            val depBundle = resolveAppBundle(appDetailsHelper, purchaseHelper, dep)
+            if (depBundle != null) {
+                bundles.add(depBundle)
+            }
+        }
+
+        val mainFiles = fetchApkFiles(purchaseHelper, app)
+        if (mainFiles.isEmpty()) {
+            return InstallResult(
+                pkg,
+                false,
+                "No downloadable APK/split files returned for $pkg (v${app.versionCode})."
+            )
+        }
+        bundles.add(PackageBundle(pkg, mainFiles))
+        val totalFiles = bundles.sumOf { it.files.size }
+        val depLabel = if (bundles.size > 1) " + ${bundles.size - 1} lib(s)" else ""
+        PwxConfig.setLastPlayStatus(
+            context,
+            "Downloading $pkg$versionNote$depLabel ($totalFiles APK part(s))..."
+        )
+        commitBundles(context, pkg, bundles)
+        val verText = if (versionNote.isNotEmpty()) versionNote else " v${app.versionCode}"
+        return InstallResult(
+            pkg,
+            true,
+            "Queued $pkg$verText$depLabel ($totalFiles APK file(s), ABI ${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}) silently."
+        )
+    }
+
     fun installPackages(
         context: Context,
         packages: List<String>,
         dispenserUrl: String
     ): List<InstallResult> = synchronized(auroraLock) {
-        val cleanDispenser = dispenserUrl.trim().trimEnd('/')
-        if (!cleanDispenser.startsWith("https://")) {
-            val msg = "No HTTPS Aurora dispenser URL configured in policy."
-            PwxConfig.setLastPlayStatus(context, msg)
-            return@synchronized packages.map { InstallResult(it, false, msg) }
-        }
         val cleanPackages = packages
             .map { it.trim() }
             .filter { Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{1,148}$").matches(it) }
@@ -75,40 +151,9 @@ object PlayStoreInstaller {
             return@synchronized emptyList()
         }
 
-        PwxConfig.setLastPlayStatus(context, "Fetching Aurora token...")
-        val authJson = try {
-            fetchDispenserAuth(context, cleanDispenser)
-        } catch (t: Throwable) {
-            val msg = "Dispenser failed: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
-            PwxConfig.setLastPlayStatus(context, msg)
-            return@synchronized cleanPackages.map { InstallResult(it, false, msg) }
-        }
-
-        val email = authJson.optString("email", "").trim()
-        val aasToken = authJson.optString(
-            "aasToken",
-            authJson.optString("aas_token", authJson.optString("auth", ""))
-        ).trim()
-        if (email.isBlank() || aasToken.isBlank()) {
-            val msg = "Dispenser JSON missing email or aasToken/auth."
-            PwxConfig.setLastPlayStatus(context, msg)
-            return@synchronized cleanPackages.map { InstallResult(it, false, msg) }
-        }
-
-        PwxConfig.setLastPlayStatus(context, "Authenticating with Google Play...")
-        val authData = try {
-            val deviceProps = loadDeviceProperties(context)
-            AuthHelper.build(
-                email = email,
-                token = aasToken,
-                tokenType = AuthHelper.Token.AAS,
-                isAnonymous = false,
-                properties = deviceProps,
-                locale = Locale.getDefault()
-            )
-        } catch (t: Throwable) {
-            val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
-            val msg = "Play auth failed: ${t.javaClass.simpleName}: $detail"
+        val (authData, authError) = authenticate(context, dispenserUrl)
+        if (authData == null) {
+            val msg = authError ?: "Play auth failed."
             PwxConfig.setLastPlayStatus(context, msg)
             return@synchronized cleanPackages.map { InstallResult(it, false, msg) }
         }
@@ -123,39 +168,7 @@ object PlayStoreInstaller {
                 if (app.versionCode <= 0) {
                     InstallResult(pkg, false, "App not found or unavailable in Play catalog: $pkg")
                 } else {
-                    val bundles = mutableListOf<PackageBundle>()
-
-                    // Resolve required shared static libraries (e.g. TrichromeLibrary for Chrome)
-                    val depLibs = app.dependencies.dependentLibraries
-                    for (dep in depLibs) {
-                        val depBundle = resolveAppBundle(appDetailsHelper, purchaseHelper, dep)
-                        if (depBundle != null) {
-                            bundles.add(depBundle)
-                        }
-                    }
-
-                    val mainFiles = fetchApkFiles(purchaseHelper, app)
-                    if (mainFiles.isEmpty()) {
-                        InstallResult(
-                            pkg,
-                            false,
-                            "No downloadable APK/split files returned for $pkg (v${app.versionCode})."
-                        )
-                    } else {
-                        bundles.add(PackageBundle(pkg, mainFiles))
-                        val totalFiles = bundles.sumOf { it.files.size }
-                        val depLabel = if (bundles.size > 1) " + ${bundles.size - 1} lib(s)" else ""
-                        PwxConfig.setLastPlayStatus(
-                            context,
-                            "Downloading $pkg$depLabel ($totalFiles APK part(s))..."
-                        )
-                        commitBundles(context, pkg, bundles)
-                        InstallResult(
-                            pkg,
-                            true,
-                            "Queued $pkg v${app.versionCode}$depLabel ($totalFiles APK file(s), ABI ${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}) silently."
-                        )
-                    }
+                    installResolvedApp(context, appDetailsHelper, purchaseHelper, app)
                 }
             } catch (t: Throwable) {
                 val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
@@ -170,6 +183,107 @@ object PlayStoreInstaller {
             val firstErr = results.firstOrNull { !it.ok }?.message ?: "unknown error"
             "$okCount/${results.size} OK — $firstErr"
         }
+        PwxConfig.setLastPlayStatus(context, summary)
+        results
+    }
+
+    /**
+     * Checks all installed user apps, updated system apps, and Google apps against Google Play's
+     * bulkDetails API via Aurora gplayapi, then silently queues updates for every outdated free app.
+     */
+    fun updateAllOutdatedApps(
+        context: Context,
+        dispenserUrl: String
+    ): List<InstallResult> = synchronized(auroraLock) {
+        val (authData, authError) = authenticate(context, dispenserUrl)
+        if (authData == null) {
+            val msg = authError ?: "Play auth failed."
+            PwxConfig.setLastPlayStatus(context, msg)
+            return@synchronized listOf(InstallResult("aurora_update_all", false, msg))
+        }
+
+        val pm = context.packageManager
+        val installedVersions = mutableMapOf<String, Long>()
+        for (pi in pm.getInstalledPackages(0)) {
+            val pkg = pi.packageName ?: continue
+            if (pkg == context.packageName || pkg == PLAY_STORE_PACKAGE) continue
+            val appInfo = pi.applicationInfo
+            val flags = appInfo?.flags ?: 0
+            val isSystem = (flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isUpdatedSystem = (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+            val isGoogleOrChrome = pkg.startsWith("com.google.") || pkg == "com.android.chrome"
+            if (isSystem && !isUpdatedSystem && !isGoogleOrChrome) continue
+            val installedVer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+            installedVersions[pkg] = installedVer
+        }
+
+        if (installedVersions.isEmpty()) {
+            val msg = "No eligible installed apps found to check."
+            PwxConfig.setLastPlayStatus(context, msg)
+            return@synchronized listOf(InstallResult("aurora_update_all", true, msg))
+        }
+
+        val appDetailsHelper = AppDetailsHelper(authData)
+        val purchaseHelper = PurchaseHelper(authData)
+        val outdated = mutableListOf<Pair<App, Long>>()
+        val batches = installedVersions.keys.sorted().chunked(BULK_DETAILS_BATCH_SIZE)
+
+        for ((idx, batch) in batches.withIndex()) {
+            PwxConfig.setLastPlayStatus(
+                context,
+                "Checking Play updates (${idx + 1}/${batches.size}, ${installedVersions.size} apps)..."
+            )
+            try {
+                val apps = appDetailsHelper.getAppByPackageName(batch)
+                for (app in apps) {
+                    val curVer = installedVersions[app.packageName] ?: continue
+                    val isFree = app.isFree || app.offerType == 1
+                    if (app.versionCode > 0 && app.versionCode.toLong() > curVer && isFree) {
+                        outdated.add(app to curVer)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Keep checking remaining batches if Play rejects an unknown/vendor package in one batch
+            }
+        }
+
+        if (outdated.isEmpty()) {
+            val msg = "Checked ${installedVersions.size} app(s) — all up to date!"
+            PwxConfig.setLastPlayStatus(context, msg)
+            return@synchronized listOf(InstallResult("aurora_update_all", true, msg))
+        }
+
+        val results = mutableListOf<InstallResult>()
+        for ((app, curVer) in outdated) {
+            try {
+                results.add(
+                    installResolvedApp(
+                        context,
+                        appDetailsHelper,
+                        purchaseHelper,
+                        app,
+                        versionNote = " (v$curVer -> v${app.versionCode})"
+                    )
+                )
+            } catch (t: Throwable) {
+                val detail = (t.message ?: t.cause?.message ?: "unknown error").trim()
+                results.add(
+                    InstallResult(
+                        app.packageName,
+                        false,
+                        "${app.packageName} (v$curVer -> v${app.versionCode}) failed: ${t.javaClass.simpleName}: $detail"
+                    )
+                )
+            }
+        }
+
+        val okCount = results.count { it.ok }
+        val summary = "Checked ${installedVersions.size} apps: queued $okCount/${outdated.size} update(s)"
         PwxConfig.setLastPlayStatus(context, summary)
         results
     }

@@ -1143,6 +1143,7 @@ export type DirectDpcCommandType =
   | 'SET_WALLPAPER'
   | 'INSTALL_APKS'
   | 'INSTALL_PLAY_APPS'
+  | 'UPDATE_ALL_PLAY_APPS'
   | 'HIDE_PLAY_STORE'
   | 'SHOW_PLAY_STORE'
   | 'ENABLE_SYSTEM_APP'
