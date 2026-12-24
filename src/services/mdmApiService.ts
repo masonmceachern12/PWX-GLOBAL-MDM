@@ -1694,5 +1694,214 @@ export async function syncHostedDpcApkFromGithub(
   };
 }
 
+export interface GithubDpcBuildRun {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  runNumber: number;
+  htmlUrl: string;
+  displayTitle: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GithubDpcReleaseInfo {
+  releaseName: string;
+  versionCode: number;
+  downloadUrl: string;
+  packageChecksum: string;
+  signatureChecksum: string;
+  sizeBytes: number;
+  publishedAt: string;
+  fileName: string;
+}
+
+export interface GithubDpcBuildStatus {
+  repo: string;
+  canTrigger: boolean;
+  latestRun: GithubDpcBuildRun | null;
+  latestRelease: GithubDpcReleaseInfo | null;
+}
+
+function normalizeGithubRepo(raw: string): string {
+  const cleanRepo = raw
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+  if (!/^[A-Za-z0-9_.-]{1,64}\/[A-Za-z0-9_.-]{1,100}$/.test(cleanRepo)) {
+    throw new Error('Enter a valid GitHub repo in owner/repo format.');
+  }
+  return cleanRepo;
+}
+
+export async function fetchGithubDpcBuildStatus(
+  firebaseIdToken: string,
+  repo: string,
+  githubToken?: string
+): Promise<GithubDpcBuildStatus> {
+  const cleanRepo = normalizeGithubRepo(repo);
+  try {
+    const res = await fetchDpcApi('/api/mdm/dpc/github-status', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+      body: JSON.stringify({
+        repo: cleanRepo,
+        githubToken: githubToken?.trim() || undefined,
+      }),
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && contentType.includes('application/json')) {
+      const body = (await res.json()) as {
+        repo?: string;
+        canTrigger?: boolean;
+        latestRun?: GithubDpcBuildRun | null;
+        latestRelease?: GithubDpcReleaseInfo | null;
+      };
+      return {
+        repo: body.repo || cleanRepo,
+        canTrigger: Boolean(body.canTrigger),
+        latestRun: body.latestRun ?? null,
+        latestRelease: body.latestRelease ?? null,
+      };
+    }
+  } catch {
+    // Fall back to direct GitHub public API below
+  }
+
+  const ghHeaders: Record<string, string> = { Accept: 'application/vnd.github+json' };
+  if (githubToken?.trim()) ghHeaders.Authorization = `Bearer ${githubToken.trim()}`;
+  const [runsRes, relRes] = await Promise.all([
+    fetch(`https://api.github.com/repos/${cleanRepo}/actions/runs?per_page=10`, { headers: ghHeaders }),
+    fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, { headers: ghHeaders }),
+  ]);
+
+  let latestRun: GithubDpcBuildRun | null = null;
+  if (runsRes.ok) {
+    const runsJson = (await runsRes.json()) as {
+      workflow_runs?: Array<{
+        id: number;
+        name?: string;
+        status?: string;
+        conclusion?: string | null;
+        run_number?: number;
+        html_url?: string;
+        display_title?: string;
+        created_at?: string;
+        updated_at?: string;
+        path?: string;
+      }>;
+    };
+    const runs = Array.isArray(runsJson.workflow_runs) ? runsJson.workflow_runs : [];
+    const match =
+      runs.find((r) => (r.path || '').includes('build-android-dpc')) ||
+      runs.find((r) => (r.name || '').toLowerCase().includes('android')) ||
+      runs[0] ||
+      null;
+    if (match) {
+      latestRun = {
+        id: match.id,
+        status: match.status || 'unknown',
+        conclusion: match.conclusion || null,
+        runNumber: match.run_number || 0,
+        htmlUrl: match.html_url || '',
+        displayTitle: match.display_title || match.name || 'Android APK Build',
+        createdAt: match.created_at || '',
+        updatedAt: match.updated_at || '',
+      };
+    }
+  }
+
+  let latestRelease: GithubDpcReleaseInfo | null = null;
+  if (relRes.ok) {
+    const relJson = (await relRes.json()) as {
+      name?: string;
+      body?: string;
+      tag_name?: string;
+      published_at?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+    };
+    const assets = Array.isArray(relJson.assets) ? relJson.assets : [];
+    const apkAsset = assets.find(
+      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+    );
+    if (apkAsset && apkAsset.browser_download_url) {
+      const relBody = String(relJson.body || '');
+      const verMatch =
+        relBody.match(/VERSION_CODE:\s*(\d+)/i) ||
+        String(relJson.name || '').match(/\(v(\d+)\)/i) ||
+        String(relJson.tag_name || '').match(/v(\d+)/i);
+      const sigMatch = relBody.match(/SIG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
+      const pkgMatch = relBody.match(/PKG_CHECKSUM:\s*([A-Za-z0-9_+/=-]{32,128})/i);
+      latestRelease = {
+        releaseName: relJson.name || relJson.tag_name || 'latest',
+        versionCode: verMatch ? Number(verMatch[1]) : 0,
+        downloadUrl: apkAsset.browser_download_url,
+        packageChecksum: pkgMatch ? pkgMatch[1] : '',
+        signatureChecksum: sigMatch ? sigMatch[1] : '',
+        sizeBytes: apkAsset.size || 0,
+        publishedAt: relJson.published_at || '',
+        fileName: apkAsset.name || 'app-debug.apk',
+      };
+    }
+  }
+
+  return {
+    repo: cleanRepo,
+    canTrigger: Boolean(githubToken?.trim()),
+    latestRun,
+    latestRelease,
+  };
+}
+
+export async function triggerGithubDpcBuild(
+  firebaseIdToken: string,
+  repo: string,
+  githubToken?: string
+): Promise<{ ok: boolean; actionsUrl: string; needsToken?: boolean; error?: string }> {
+  const cleanRepo = normalizeGithubRepo(repo);
+  const actionsUrl = `https://github.com/${cleanRepo}/actions/workflows/build-android-dpc.yml`;
+  const res = await fetchDpcApi('/api/mdm/dpc/github-trigger', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({
+      repo: cleanRepo,
+      githubToken: githubToken?.trim() || undefined,
+      ref: 'main',
+    }),
+  });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return {
+      ok: false,
+      needsToken: true,
+      actionsUrl,
+      error: 'Trigger requires a GitHub token with Actions write access, or open GitHub Actions directly.',
+    };
+  }
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    needsToken?: boolean;
+    actionsUrl?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      needsToken: Boolean(body.needsToken),
+      actionsUrl: body.actionsUrl || actionsUrl,
+      error: body.error || `Unable to trigger GitHub build (HTTP ${res.status}).`,
+    };
+  }
+  return { ok: true, actionsUrl: body.actionsUrl || actionsUrl };
+}
+
+
 
 

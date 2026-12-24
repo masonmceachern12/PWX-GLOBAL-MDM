@@ -5,7 +5,7 @@ import {
   Check,
   Code2,
   Copy,
-  Download,
+  ExternalLink,
   Lock,
   QrCode,
   RefreshCw,
@@ -17,12 +17,12 @@ import {
 import { useAuth } from '../context/AuthContext';
 import {
   deleteHostedDpcApk,
-  downloadDirectDpcAgentZip,
   enqueueDirectDpcCommand,
   fetchDirectDpcCommands,
   fetchDirectDpcPolicy,
   fetchDirectDpcScripts,
   fetchDpcApkUploadToken,
+  fetchGithubDpcBuildStatus,
   fetchHostedDpcApk,
   fetchMdmCheckinDevices,
   fetchMdmCheckinToken,
@@ -31,12 +31,14 @@ import {
   saveDirectDpcPolicy,
   setDpcApiBaseUrl,
   syncHostedDpcApkFromGithub,
+  triggerGithubDpcBuild,
   uploadHostedDpcApk,
   type DirectDpcCommand,
   type DirectDpcCommandType,
   type DirectDpcPolicy,
   type DirectDpcScript,
   type DirectDpcScriptLog,
+  type GithubDpcBuildStatus,
   type HostedDpcApkInfo,
   type MdmCheckinRecord,
 } from '../services/mdmApiService';
@@ -261,7 +263,7 @@ export function DirectAndroidMdmPanel({
   const [subTab, setSubTab] = useState<PanelSubTab>('policies');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [triggeringBuild, setTriggeringBuild] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [staticHostMode, setStaticHostMode] = useState(false);
@@ -298,6 +300,8 @@ export function DirectAndroidMdmPanel({
   const [githubRepo, setGithubRepo] = useState('masonmceachern12/PWX-GLOBAL-MDM');
   const [githubToken, setGithubToken] = useState('');
   const [syncingGithub, setSyncingGithub] = useState(false);
+  const [buildStatus, setBuildStatus] = useState<GithubDpcBuildStatus | null>(null);
+  const [checkingBuild, setCheckingBuild] = useState(false);
 
   // QR generator inputs
   const [apkDownloadUrl, setApkDownloadUrl] = useState('');
@@ -412,9 +416,68 @@ export function DirectAndroidMdmPanel({
     await loadAll();
   };
 
+  const checkGithubBuild = useCallback(
+    async (silent = false) => {
+      if (!user) return;
+      if (!silent) setCheckingBuild(true);
+      try {
+        const idToken = await user.getIdToken();
+        const status = await fetchGithubDpcBuildStatus(
+          idToken,
+          githubRepo,
+          githubToken.trim() || undefined
+        );
+        setBuildStatus(status);
+        if (status.latestRelease) {
+          const rel = status.latestRelease;
+          setApkDownloadUrl((prev) => prev || rel.downloadUrl);
+          setSignatureChecksum((prev) => {
+            if (prev) return prev;
+            if (rel.signatureChecksum) {
+              setChecksumMode('signature');
+              return rel.signatureChecksum;
+            }
+            if (rel.packageChecksum) {
+              setChecksumMode('package');
+              return rel.packageChecksum;
+            }
+            return prev;
+          });
+          if (rel.versionCode > 0) {
+            setPolicy((p) =>
+              p.agentUpdateVersionCode >= rel.versionCode && p.agentUpdateUrl
+                ? p
+                : {
+                    ...p,
+                    agentUpdateUrl: rel.downloadUrl,
+                    agentUpdateVersionCode: rel.versionCode,
+                  }
+            );
+          }
+        }
+      } catch {
+        // Keep existing state if GitHub check fails transiently
+      } finally {
+        if (!silent) setCheckingBuild(false);
+      }
+    },
+    [user, githubRepo, githubToken]
+  );
+
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    void checkGithubBuild(true);
+  }, [loadAll, checkGithubBuild]);
+
+  // Auto-poll every 10s while a GitHub Actions APK build is queued or running
+  useEffect(() => {
+    const runState = buildStatus?.latestRun?.status;
+    if (runState !== 'queued' && runState !== 'in_progress' && runState !== 'waiting') return;
+    const timer = window.setInterval(() => {
+      void checkGithubBuild(true);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [buildStatus?.latestRun?.status, checkGithubBuild]);
 
   const handleCopy = async (key: string, value: string) => {
     if (!value) return;
@@ -427,30 +490,38 @@ export function DirectAndroidMdmPanel({
     }
   };
 
-  const handleDownloadAgentZip = async () => {
+  const handleTriggerGithubBuild = async () => {
     if (!user) return;
-    setDownloadingZip(true);
+    setTriggeringBuild(true);
     setFeedback(null);
     try {
       const idToken = await user.getIdToken();
-      const blob = await downloadDirectDpcAgentZip(idToken, serverOrigin || window.location.origin);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'pwx-global-android-dpc.zip';
-      a.click();
-      URL.revokeObjectURL(url);
-      setFeedback({
-        type: 'ok',
-        text: 'Downloaded pwx-global-android-dpc.zip with full DevicePolicyManager APIs, script engine, and Aurora gplayapi support.',
-      });
+      const result = await triggerGithubDpcBuild(
+        idToken,
+        githubRepo,
+        githubToken.trim() || undefined
+      );
+      if (result.ok) {
+        setFeedback({
+          type: 'ok',
+          text: 'Triggered GitHub Actions APK build. Watching build status automatically below...',
+        });
+        setSubTab('qr');
+        window.setTimeout(() => void checkGithubBuild(true), 2500);
+      } else {
+        setSubTab('qr');
+        setFeedback({
+          type: 'err',
+          text: result.error || 'Could not trigger GitHub Actions build.',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to download DPC project.',
+        text: err instanceof Error ? err.message : 'Unable to trigger GitHub build.',
       });
     } finally {
-      setDownloadingZip(false);
+      setTriggeringBuild(false);
     }
   };
 
@@ -863,21 +934,24 @@ export function DirectAndroidMdmPanel({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void loadAll()}
-              disabled={loading}
+              onClick={() => {
+                void loadAll();
+                void checkGithubBuild(false);
+              }}
+              disabled={loading || checkingBuild}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || checkingBuild ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
             <button
               type="button"
-              onClick={() => void handleDownloadAgentZip()}
-              disabled={downloadingZip}
+              onClick={() => void handleTriggerGithubBuild()}
+              disabled={triggeringBuild}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>{downloadingZip ? 'Building zip...' : 'Download Agent (.zip)'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${triggeringBuild ? 'animate-spin' : ''}`} />
+              <span>{triggeringBuild ? 'Starting Build...' : 'Build APK on GitHub'}</span>
             </button>
           </div>
         </div>
@@ -1561,6 +1635,65 @@ export function DirectAndroidMdmPanel({
           </div>
 
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
+            {/* Live Auto-Detected GitHub Build Status */}
+            {buildStatus?.latestRun && (
+              <div
+                className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  buildStatus.latestRun.status === 'queued' ||
+                  buildStatus.latestRun.status === 'in_progress'
+                    ? 'bg-amber-50 border-amber-200 text-amber-950'
+                    : buildStatus.latestRun.conclusion === 'success'
+                      ? 'bg-green-50 border-green-200 text-green-950'
+                      : 'bg-red-50 border-red-200 text-red-950'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-semibold flex items-center gap-1.5">
+                    {(buildStatus.latestRun.status === 'queued' ||
+                      buildStatus.latestRun.status === 'in_progress') && (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    )}
+                    <span>
+                      GitHub Build #{buildStatus.latestRun.runNumber}:{' '}
+                      {buildStatus.latestRun.status === 'completed'
+                        ? buildStatus.latestRun.conclusion === 'success'
+                          ? 'Succeeded'
+                          : `Failed (${buildStatus.latestRun.conclusion || 'error'})`
+                        : buildStatus.latestRun.status.replace('_', ' ')}
+                    </span>
+                  </p>
+                  <p className="text-[11px] opacity-85 truncate">
+                    {buildStatus.latestRun.displayTitle}
+                    {buildStatus.latestRelease?.versionCode
+                      ? ` · Latest release APK: v${buildStatus.latestRelease.versionCode} (auto-filled below)`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {buildStatus.latestRun.htmlUrl && (
+                    <a
+                      href={buildStatus.latestRun.htmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <span>View Log</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  <a
+                    href={`https://github.com/${githubRepo.trim()}/actions/workflows/build-android-dpc.yml`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <span>GitHub Actions</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
@@ -1573,13 +1706,16 @@ export function DirectAndroidMdmPanel({
                 type="password"
                 value={githubToken}
                 onChange={(e) => setGithubToken(e.target.value)}
-                placeholder="Optional GitHub token (private repo)"
+                placeholder="Optional GitHub token (trigger builds / private repo)"
                 className="flex-1 px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
               />
               <button
                 type="button"
                 disabled={syncingGithub}
-                onClick={() => void handleSyncGithubApk()}
+                onClick={() => {
+                  void handleSyncGithubApk();
+                  void checkGithubBuild(true);
+                }}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingGithub ? 'animate-spin' : ''}`} />

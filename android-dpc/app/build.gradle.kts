@@ -72,5 +72,5 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // Aurora OSS gplayapi (unofficial Google Play protobuf client for dispenser-based installs)
-    implementation("com.auroraoss:gplayapi:3.6.4")
+    implementation("com.auroraoss:gplayapi:3.4.2")
 }
