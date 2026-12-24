@@ -1259,6 +1259,7 @@ export interface DirectDpcPolicy {
   auroraDispenserUrl: string;
   playStoreAppPackages: string[];
   wallpaperUrl: string;
+  agentLogoUrl?: string;
   kioskPackageName: string;
   kioskDisablePowerMenu: boolean;
   kioskDisableStatusBar: boolean;
@@ -1958,6 +1959,70 @@ export async function clearAuroraDispenserConfig(
     headers: { Authorization: `Bearer ${firebaseIdToken}` },
   });
   return parseApiJson<AuroraDispenserStatus>(res, 'Unable to clear Aurora dispenser credentials');
+}
+
+export interface UploadedWallpaperInfo {
+  ok: boolean;
+  publicId: string;
+  wallpaperUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAtIso: string;
+}
+
+export async function uploadDpcWallpaper(
+  firebaseIdToken: string,
+  file: File
+): Promise<UploadedWallpaperInfo> {
+  const res = await fetchDpcApi('/api/mdm/dpc/wallpaper', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+  });
+  return parseApiJson<UploadedWallpaperInfo>(res, 'Unable to upload wallpaper image');
+}
+
+export async function deleteDpcWallpaper(firebaseIdToken: string): Promise<void> {
+  const res = await fetchDpcApi('/api/mdm/dpc/wallpaper', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to remove wallpaper image');
+}
+
+export interface UploadedAppLogoInfo {
+  ok: boolean;
+  publicId: string;
+  agentLogoUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAtIso: string;
+}
+
+export async function uploadDpcAppLogo(
+  firebaseIdToken: string,
+  file: File
+): Promise<UploadedAppLogoInfo> {
+  const res = await fetchDpcApi('/api/mdm/dpc/app-logo', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+  });
+  return parseApiJson<UploadedAppLogoInfo>(res, 'Unable to upload MDM app image');
+}
+
+export async function deleteDpcAppLogo(firebaseIdToken: string): Promise<void> {
+  const res = await fetchDpcApi('/api/mdm/dpc/app-logo', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to remove MDM app image');
 }
 
 

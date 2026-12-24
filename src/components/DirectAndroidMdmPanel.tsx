@@ -19,6 +19,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import {
   clearAuroraDispenserConfig,
+  deleteDpcAppLogo,
+  deleteDpcWallpaper,
   deleteHostedDpcApk,
   enqueueDirectDpcCommand,
   fetchAuroraDispenserStatus,
@@ -36,6 +38,8 @@ import {
   saveDirectDpcPolicy,
   setDpcApiBaseUrl,
   syncHostedDpcApkFromGithub,
+  uploadDpcAppLogo,
+  uploadDpcWallpaper,
   uploadHostedDpcApk,
   type AuroraDispenserStatus,
   type DirectDpcCommand,
@@ -145,6 +149,7 @@ const DEFAULT_POLICY: Omit<DirectDpcPolicy, 'ownerId' | 'updatedAtIso'> = {
   auroraDispenserUrl: '',
   playStoreAppPackages: [],
   wallpaperUrl: '',
+  agentLogoUrl: '',
   kioskPackageName: '',
   kioskDisablePowerMenu: false,
   kioskDisableStatusBar: false,
@@ -327,6 +332,9 @@ export function DirectAndroidMdmPanel({
   const [auroraEmailInput, setAuroraEmailInput] = useState('');
   const [auroraTokenInput, setAuroraTokenInput] = useState('');
   const [savingAurora, setSavingAurora] = useState(false);
+  const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
+  const [enforcingWallpaper, setEnforcingWallpaper] = useState(false);
+  const [uploadingAppLogo, setUploadingAppLogo] = useState(false);
 
   const getIdToken = useCallback(async () => {
     if (!user) throw new Error('Sign in required.');
@@ -1625,27 +1633,252 @@ export function DirectAndroidMdmPanel({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Custom Wallpaper URL (HTTPS PNG/JPG)</label>
-                <input
-                  type="url"
-                  placeholder="https://example.com/wallpaper.png"
-                  value={policy.wallpaperUrl}
-                  onChange={(e) => setPolicy((p) => ({ ...p, wallpaperUrl: e.target.value }))}
-                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
-                />
+                <label className="block font-medium text-slate-700 mb-1">
+                  Enforced Wallpaper (Upload PNG/JPG/WebP or HTTPS URL)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    placeholder="https://example.com/wallpaper.png"
+                    value={policy.wallpaperUrl}
+                    onChange={(e) => setPolicy((p) => ({ ...p, wallpaperUrl: e.target.value }))}
+                    className="flex-1 min-w-[180px] px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 cursor-pointer whitespace-nowrap shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingWallpaper ? 'Uploading...' : 'Upload Wallpaper'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={uploadingWallpaper}
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !user) return;
+                        if (file.size > 5 * 1024 * 1024) {
+                          setFeedback({ type: 'err', text: 'Wallpaper image must be 5 MB or smaller.' });
+                          return;
+                        }
+                        setUploadingWallpaper(true);
+                        setFeedback(null);
+                        try {
+                          const idToken = await user.getIdToken();
+                          const uploaded = await uploadDpcWallpaper(idToken, file);
+                          setPolicy((p) => ({
+                            ...p,
+                            wallpaperUrl: uploaded.wallpaperUrl,
+                            setWallpaperDisabled: true,
+                          }));
+                          setFeedback({
+                            type: 'ok',
+                            text: 'Uploaded wallpaper to Cloudflare KV and locked changes. Click Enforce Wallpaper Now (or Save Policy) to push to phones.',
+                          });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to upload wallpaper.',
+                          });
+                        } finally {
+                          setUploadingWallpaper(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Enforced on both Home Screen and Lock Screen. Upload PNG/JPG/WebP up to 5 MB (hosted directly on your Cloudflare Worker).
+                </p>
               </div>
             </div>
 
             {previewWallpaperUrl && (
-              <div className="flex items-center gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
-                <img
-                  src={previewWallpaperUrl}
-                  alt="Wallpaper preview"
-                  className="w-20 h-14 object-cover rounded border border-slate-200 bg-white shrink-0"
-                />
-                <span className="font-mono text-[11px] text-slate-600 truncate">{previewWallpaperUrl}</span>
+              <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={previewWallpaperUrl}
+                    alt="Wallpaper preview"
+                    className="w-20 h-14 object-cover rounded border border-slate-200 bg-white shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <span className="block font-mono text-[11px] text-slate-700 truncate">
+                      {previewWallpaperUrl}
+                    </span>
+                    <span className="block text-[11px] text-slate-500">
+                      {policy.setWallpaperDisabled
+                        ? 'Locked: users cannot change wallpaper'
+                        : 'Unlocked: users can still change wallpaper'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={enforcingWallpaper}
+                    onClick={async () => {
+                      if (!user) return;
+                      const cleanUrl = safeHttpsPreview(policy.wallpaperUrl);
+                      if (!cleanUrl) {
+                        setFeedback({ type: 'err', text: 'Upload an image or enter a valid HTTPS wallpaper URL first.' });
+                        return;
+                      }
+                      setEnforcingWallpaper(true);
+                      setFeedback(null);
+                      try {
+                        const idToken = await user.getIdToken();
+                        await saveDirectDpcPolicy(idToken, {
+                          ...policy,
+                          wallpaperUrl: cleanUrl,
+                          setWallpaperDisabled: true,
+                          blockedPackages: splitPkgList(blockedAppsInput),
+                          suspendedPackages: splitPkgList(suspendedAppsInput),
+                          userControlDisabledPackages: splitPkgList(userControlAppsInput),
+                          keepUninstalledPackages: splitPkgList(keepUninstalledAppsInput),
+                          playStoreAppPackages: splitPkgList(playAppsInput),
+                          silentInstallApkUrls: splitPkgList(apkUrlsInput),
+                        });
+                        setPolicy((p) => ({ ...p, setWallpaperDisabled: true }));
+                        await Promise.all(
+                          devices.map((dev) => enqueueDirectDpcCommand(idToken, dev.deviceId, 'SET_WALLPAPER'))
+                        );
+                        setFeedback({
+                          type: 'ok',
+                          text:
+                            devices.length > 0
+                              ? `Wallpaper locked and queued for ${devices.length} enrolled device${devices.length === 1 ? '' : 's'}. Applies on next check-in.`
+                              : 'Wallpaper saved and locked. Every newly enrolled phone will apply it automatically.',
+                        });
+                        await loadAll();
+                      } catch (err) {
+                        setFeedback({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Unable to enforce wallpaper.',
+                        });
+                      } finally {
+                        setEnforcingWallpaper(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>{enforcingWallpaper ? 'Enforcing...' : 'Enforce Wallpaper Now'}</span>
+                  </button>
+                  {previewWallpaperUrl.includes('/api/mdm/dpc/wallpaper/') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!user) return;
+                        setFeedback(null);
+                        try {
+                          const idToken = await user.getIdToken();
+                          await deleteDpcWallpaper(idToken);
+                          setPolicy((p) => ({ ...p, wallpaperUrl: '' }));
+                          setFeedback({ type: 'ok', text: 'Removed uploaded wallpaper from Cloudflare KV.' });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to remove wallpaper.',
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-800 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
+
+            {/* Custom MDM Agent In-App Image / Logo */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 max-w-2xl">
+                  <div className="font-semibold text-slate-900">
+                    MDM App Image / Logo (Shown Inside the Android App)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Upload your own PNG, JPEG, or WebP image (up to 2 MB). Syncs straight to enrolled phones automatically with zero APK rebuild.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 cursor-pointer whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingAppLogo ? 'Uploading...' : 'Upload App Image'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={uploadingAppLogo}
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !user) return;
+                        if (file.size > 2 * 1024 * 1024) {
+                          setFeedback({ type: 'err', text: 'App image must be 2 MB or smaller.' });
+                          return;
+                        }
+                        setUploadingAppLogo(true);
+                        setFeedback(null);
+                        try {
+                          const idToken = await user.getIdToken();
+                          const uploaded = await uploadDpcAppLogo(idToken, file);
+                          setPolicy((p) => ({ ...p, agentLogoUrl: uploaded.agentLogoUrl }));
+                          setFeedback({
+                            type: 'ok',
+                            text: 'Uploaded your custom MDM app image. Enrolled phones will display it inside the app on their next check-in.',
+                          });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to upload app image.',
+                          });
+                        } finally {
+                          setUploadingAppLogo(false);
+                        }
+                      }}
+                    />
+                  </label>
+                  {safeHttpsPreview(policy.agentLogoUrl || '') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!user) return;
+                        setFeedback(null);
+                        try {
+                          const idToken = await user.getIdToken();
+                          await deleteDpcAppLogo(idToken);
+                          setPolicy((p) => ({ ...p, agentLogoUrl: '' }));
+                          setFeedback({ type: 'ok', text: 'Removed custom MDM app image.' });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to remove app image.',
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-red-800 bg-white border border-red-200 rounded-lg hover:bg-red-50 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {safeHttpsPreview(policy.agentLogoUrl || '') && (
+                <div className="flex items-center gap-3 pt-1">
+                  <img
+                    src={safeHttpsPreview(policy.agentLogoUrl || '')}
+                    alt="MDM App logo preview"
+                    className="w-12 h-12 object-contain rounded-lg border border-slate-200 bg-white p-1 shrink-0"
+                  />
+                  <span className="font-mono text-[11px] text-slate-600 truncate">
+                    {safeHttpsPreview(policy.agentLogoUrl || '')}
+                  </span>
+                </div>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
               {(

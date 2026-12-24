@@ -7,6 +7,8 @@ object PwxConfig {
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_CHECKIN_TOKEN = "checkin_token"
     private const val KEY_LAST_WALLPAPER = "last_wallpaper_url"
+    private const val KEY_LAST_AGENT_LOGO = "last_agent_logo_url"
+    private const val KEY_ORG_NAME = "org_name"
     private const val KEY_LAST_SYNC = "last_sync_iso"
     private const val KEY_LAST_BLOCKED = "last_blocked_packages"
     private const val KEY_LAST_SUSPENDED = "last_suspended_packages"
@@ -43,6 +45,20 @@ object PwxConfig {
 
     fun setLastWallpaper(context: Context, url: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LAST_WALLPAPER, url).apply()
+    }
+
+    fun lastAgentLogo(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_AGENT_LOGO, "") ?: ""
+
+    fun setLastAgentLogo(context: Context, url: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LAST_AGENT_LOGO, url).apply()
+    }
+
+    fun orgName(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ORG_NAME, "") ?: ""
+
+    fun setOrgName(context: Context, name: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_ORG_NAME, name.take(80)).apply()
     }
 
     fun lastSync(context: Context): String =

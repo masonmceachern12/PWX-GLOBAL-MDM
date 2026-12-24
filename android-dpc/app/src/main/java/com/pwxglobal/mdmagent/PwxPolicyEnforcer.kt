@@ -358,6 +358,18 @@ object PwxPolicyEnforcer {
             }
         }
 
+        // Custom MDM Agent in-app logo & organization name
+        PwxConfig.setOrgName(context, policy.optString("organizationName", "").trim())
+        val agentLogoUrl = policy.optString("agentLogoUrl", "").trim()
+        if (agentLogoUrl.isEmpty()) {
+            runCatching { java.io.File(context.filesDir, "agent_logo.img").delete() }
+            PwxConfig.setLastAgentLogo(context, "")
+        } else if (agentLogoUrl.startsWith("https://") && agentLogoUrl != PwxConfig.lastAgentLogo(context)) {
+            if (cacheAgentLogo(context, agentLogoUrl)) {
+                PwxConfig.setLastAgentLogo(context, agentLogoUrl)
+            }
+        }
+
         // Auto-install newly added silent APK URLs
         val apkUrlsArr = policy.optJSONArray("silentInstallApkUrls")
         if (apkUrlsArr != null) {
@@ -450,6 +462,37 @@ object PwxPolicyEnforcer {
                 }
                 true
             }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun cacheAgentLogo(context: Context, imageUrl: String): Boolean {
+        return try {
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 15000
+                instanceFollowRedirects = true
+            }
+            if (conn.responseCode !in 200..299) return false
+            val maxBytes = 2 * 1024 * 1024
+            val out = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return false
+                    out.write(buf, 0, read)
+                }
+            }
+            val bytes = out.toByteArray()
+            if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return false
+            val target = java.io.File(context.filesDir, "agent_logo.img")
+            target.writeBytes(bytes)
+            true
         } catch (_: Exception) {
             false
         }

@@ -157,6 +157,7 @@ interface DirectDpcPolicy {
   auroraDispenserUrl: string;
   playStoreAppPackages: string[];
   wallpaperUrl: string;
+  agentLogoUrl: string;
   kioskPackageName: string;
   kioskDisablePowerMenu: boolean;
   kioskDisableStatusBar: boolean;
@@ -774,6 +775,7 @@ function defaultDirectDpcPolicy(ownerId: string): DirectDpcPolicy {
     auroraDispenserUrl: '',
     playStoreAppPackages: [],
     wallpaperUrl: '',
+    agentLogoUrl: '',
     kioskPackageName: '',
     kioskDisablePowerMenu: false,
     kioskDisableStatusBar: false,
@@ -895,6 +897,7 @@ function sanitizePolicy(ownerId: string, input: Record<string, unknown>): Direct
     auroraDispenserUrl: sanitizeHttpsUrl(input.auroraDispenserUrl),
     playStoreAppPackages: sanitizePackageList(input.playStoreAppPackages, 100),
     wallpaperUrl: sanitizeHttpsUrl(input.wallpaperUrl),
+    agentLogoUrl: sanitizeHttpsUrl(input.agentLogoUrl),
     kioskPackageName: sanitizePackageName(input.kioskPackageName),
     kioskDisablePowerMenu: Boolean(input.kioskDisablePowerMenu),
     kioskDisableStatusBar: Boolean(input.kioskDisableStatusBar),
@@ -1087,6 +1090,45 @@ const kScriptLogs = (ownerId: string) => `dpc:script-logs:${ownerId}`;
 const kAuroraConfig = (ownerId: string) => `dpc:aurora:${ownerId}`;
 const kDevices = (ownerId: string) => `mdm:devices:${ownerId}`;
 const kApkMeta = (ownerId: string) => `dpc:apk:${ownerId}`;
+const kWallpaperOwner = (ownerId: string) => `dpc:wallpaper:owner:${ownerId}`;
+const kWallpaperFile = (publicId: string) => `dpc:wallpaper:file:${publicId}`;
+const kAppLogoOwner = (ownerId: string) => `dpc:applogo:owner:${ownerId}`;
+const kAppLogoFile = (publicId: string) => `dpc:applogo:file:${publicId}`;
+
+function detectImageMimeType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (bytes.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 
 async function getPolicy(kv: KVNamespaceLike, ownerId: string): Promise<DirectDpcPolicy> {
   const stored = await kvReadJson<Partial<DirectDpcPolicy> | null>(kv, kPolicy(ownerId), null);
@@ -1653,6 +1695,210 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    // ---- Custom Wallpaper Hosting in Cloudflare KV (PNG/JPEG/WebP up to 5 MB) ----
+    if (path === '/api/mdm/dpc/wallpaper' && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const maxBytes = 5 * 1024 * 1024;
+      const contentLen = Number(request.headers.get('content-length') || '0');
+      if (contentLen > maxBytes) {
+        return jsonResponse({ error: 'Wallpaper image must be 5 MB or smaller.' }, 413);
+      }
+      const rawBuf = await request.arrayBuffer();
+      if (rawBuf.byteLength === 0) {
+        return jsonResponse({ error: 'Empty image upload.' }, 400);
+      }
+      if (rawBuf.byteLength > maxBytes) {
+        return jsonResponse({ error: 'Wallpaper image must be 5 MB or smaller.' }, 413);
+      }
+      const bytes = new Uint8Array(rawBuf);
+      const mimeType = detectImageMimeType(bytes);
+      if (!mimeType) {
+        return jsonResponse(
+          { error: 'Unsupported image format. Upload a valid PNG, JPEG, or WebP file.' },
+          400
+        );
+      }
+      const publicId = crypto.randomUUID().replace(/-/g, '').toLowerCase();
+      const uploadedAtIso = new Date().toISOString();
+      const prevId = await kv.get(kWallpaperOwner(uid));
+      if (prevId && /^[a-f0-9]{32}$/.test(prevId)) {
+        await kv.delete(kWallpaperFile(prevId));
+      }
+      await kv.put(
+        kWallpaperFile(publicId),
+        JSON.stringify({
+          ownerId: uid,
+          mimeType,
+          sizeBytes: bytes.byteLength,
+          data: bytesToBase64Url(bytes),
+          uploadedAtIso,
+        })
+      );
+      await kv.put(kWallpaperOwner(uid), publicId);
+      const wallpaperUrl = `${origin}/api/mdm/dpc/wallpaper/${publicId}`;
+      const current = await getPolicy(kv, uid);
+      const updated = sanitizePolicy(uid, {
+        ...current,
+        wallpaperUrl,
+      });
+      await kv.put(kPolicy(uid), JSON.stringify(updated));
+      return jsonResponse({
+        ok: true,
+        publicId,
+        wallpaperUrl,
+        mimeType,
+        sizeBytes: bytes.byteLength,
+        uploadedAtIso,
+      });
+    }
+
+    if (path === '/api/mdm/dpc/wallpaper' && method === 'DELETE') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const prevId = await kv.get(kWallpaperOwner(uid));
+      if (prevId && /^[a-f0-9]{32}$/.test(prevId)) {
+        await kv.delete(kWallpaperFile(prevId));
+      }
+      await kv.delete(kWallpaperOwner(uid));
+      const current = await getPolicy(kv, uid);
+      if (prevId && current.wallpaperUrl.includes(`/api/mdm/dpc/wallpaper/${prevId}`)) {
+        const updated = sanitizePolicy(uid, { ...current, wallpaperUrl: '' });
+        await kv.put(kPolicy(uid), JSON.stringify(updated));
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const wallpaperGetMatch = path.match(/^\/api\/mdm\/dpc\/wallpaper\/([a-f0-9]{32})$/);
+    if (wallpaperGetMatch && method === 'GET') {
+      const kv = requireKv(env);
+      const publicId = wallpaperGetMatch[1];
+      const saved = await kvReadJson<{
+        mimeType?: string;
+        data?: string;
+      } | null>(kv, kWallpaperFile(publicId), null);
+      if (!saved?.data || !saved?.mimeType) {
+        return jsonResponse({ error: 'Wallpaper not found.' }, 404);
+      }
+      const allowedMimes = ['image/png', 'image/jpeg', 'image/webp'];
+      if (!allowedMimes.includes(saved.mimeType)) {
+        return jsonResponse({ error: 'Invalid wallpaper format.' }, 404);
+      }
+      const bytes = base64UrlToBytes(saved.data);
+      const outBuf = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(outBuf).set(bytes);
+      return new Response(outBuf, {
+        status: 200,
+        headers: {
+          'Content-Type': saved.mimeType,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=86400',
+        },
+      });
+    }
+
+    // ---- Custom MDM App Logo / Icon Hosting in Cloudflare KV (PNG/JPEG/WebP up to 2 MB) ----
+    if (path === '/api/mdm/dpc/app-logo' && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const maxBytes = 2 * 1024 * 1024;
+      const contentLen = Number(request.headers.get('content-length') || '0');
+      if (contentLen > maxBytes) {
+        return jsonResponse({ error: 'App logo image must be 2 MB or smaller.' }, 413);
+      }
+      const rawBuf = await request.arrayBuffer();
+      if (rawBuf.byteLength === 0) {
+        return jsonResponse({ error: 'Empty image upload.' }, 400);
+      }
+      if (rawBuf.byteLength > maxBytes) {
+        return jsonResponse({ error: 'App logo image must be 2 MB or smaller.' }, 413);
+      }
+      const bytes = new Uint8Array(rawBuf);
+      const mimeType = detectImageMimeType(bytes);
+      if (!mimeType) {
+        return jsonResponse(
+          { error: 'Unsupported image format. Upload a valid PNG, JPEG, or WebP file.' },
+          400
+        );
+      }
+      const publicId = crypto.randomUUID().replace(/-/g, '').toLowerCase();
+      const uploadedAtIso = new Date().toISOString();
+      const prevId = await kv.get(kAppLogoOwner(uid));
+      if (prevId && /^[a-f0-9]{32}$/.test(prevId)) {
+        await kv.delete(kAppLogoFile(prevId));
+      }
+      await kv.put(
+        kAppLogoFile(publicId),
+        JSON.stringify({
+          ownerId: uid,
+          mimeType,
+          sizeBytes: bytes.byteLength,
+          data: bytesToBase64Url(bytes),
+          uploadedAtIso,
+        })
+      );
+      await kv.put(kAppLogoOwner(uid), publicId);
+      const agentLogoUrl = `${origin}/api/mdm/dpc/app-logo/${publicId}`;
+      const current = await getPolicy(kv, uid);
+      const updated = sanitizePolicy(uid, {
+        ...current,
+        agentLogoUrl,
+      });
+      await kv.put(kPolicy(uid), JSON.stringify(updated));
+      return jsonResponse({
+        ok: true,
+        publicId,
+        agentLogoUrl,
+        mimeType,
+        sizeBytes: bytes.byteLength,
+        uploadedAtIso,
+      });
+    }
+
+    if (path === '/api/mdm/dpc/app-logo' && method === 'DELETE') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const prevId = await kv.get(kAppLogoOwner(uid));
+      if (prevId && /^[a-f0-9]{32}$/.test(prevId)) {
+        await kv.delete(kAppLogoFile(prevId));
+      }
+      await kv.delete(kAppLogoOwner(uid));
+      const current = await getPolicy(kv, uid);
+      if (prevId && current.agentLogoUrl.includes(`/api/mdm/dpc/app-logo/${prevId}`)) {
+        const updated = sanitizePolicy(uid, { ...current, agentLogoUrl: '' });
+        await kv.put(kPolicy(uid), JSON.stringify(updated));
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const appLogoGetMatch = path.match(/^\/api\/mdm\/dpc\/app-logo\/([a-f0-9]{32})$/);
+    if (appLogoGetMatch && method === 'GET') {
+      const kv = requireKv(env);
+      const publicId = appLogoGetMatch[1];
+      const saved = await kvReadJson<{
+        mimeType?: string;
+        data?: string;
+      } | null>(kv, kAppLogoFile(publicId), null);
+      if (!saved?.data || !saved?.mimeType) {
+        return jsonResponse({ error: 'App logo not found.' }, 404);
+      }
+      const allowedMimes = ['image/png', 'image/jpeg', 'image/webp'];
+      if (!allowedMimes.includes(saved.mimeType)) {
+        return jsonResponse({ error: 'Invalid app logo format.' }, 404);
+      }
+      const bytes = base64UrlToBytes(saved.data);
+      const outBuf = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(outBuf).set(bytes);
+      return new Response(outBuf, {
+        status: 200,
+        headers: {
+          'Content-Type': saved.mimeType,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=86400',
         },
       });
     }
