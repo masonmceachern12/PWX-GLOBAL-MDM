@@ -1,3 +1,4 @@
+# Build signed release APK using repository keystore secrets when configured
 name: Build PWX Global Android MDM Agent APK
 
 on:
