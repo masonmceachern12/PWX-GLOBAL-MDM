@@ -280,8 +280,8 @@ export function sanitizeLinuxWebRtcSignalBatch(
   return { deviceId, signals: [signal] };
 }
 
-export const LINUX_AGENT_VERSION = '2.1.0';
-export const LINUX_AGENT_VERSION_CODE = 6;
+export const LINUX_AGENT_VERSION = '2.1.1';
+export const LINUX_AGENT_VERSION_CODE = 7;
 export const LINUX_BRAND_ICON_PATH = '/assets/aistudio/New_Project_ebd7d0cc.png';
 export const DEFAULT_LINUX_ADMIN_USER = 'pwxadmin';
 export const DEFAULT_LINUX_ADMIN_DISPLAY = 'PWXGLOBAL IT administrator';
@@ -636,6 +636,7 @@ const PYTHON_AGENT_SOURCE = `#!/usr/bin/env python3
 
 import base64
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -687,6 +688,7 @@ PORTAL_TOKEN_PATH = BASE_DIR / "portal_token.json"
 REMOTE_LOCK_PATH = BASE_DIR / "webrtc_session.json"
 REMOTE_PID_PATH = BASE_DIR / "webrtc_worker.pid"
 WEBRTC_ERR_PATH = BASE_DIR / "webrtc_last_error.txt"
+SYNC_LOCK_PATH = BASE_DIR / ".sync.lock"
 
 
 def load_json(path: pathlib.Path, default):
@@ -700,11 +702,26 @@ def load_json(path: pathlib.Path, default):
 
 def save_json(path: pathlib.Path, data, mode=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    if mode is not None:
-        os.chmod(tmp, mode)
-    tmp.replace(path)
+    payload = json.dumps(data, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(str(tmp_path), str(path))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
 
 
 def current_username() -> str:
@@ -1202,14 +1219,25 @@ def perform_self_update(cfg: dict, update_url: str = ""):
         except Exception as exc:
             return False, f"Syntax check failed: {exc}"
 
-        dest_agent_tmp = BASE_DIR / "pwx-mdm-agent.new"
-        dest_gui_tmp = BASE_DIR / "pwx-mdm-gui.new"
-        dest_agent_tmp.write_bytes(agent_bytes)
-        dest_gui_tmp.write_bytes(gui_bytes)
-        os.chmod(dest_agent_tmp, 0o755)
-        os.chmod(dest_gui_tmp, 0o755)
-        dest_agent_tmp.replace(BASE_DIR / "pwx-mdm-agent")
-        dest_gui_tmp.replace(BASE_DIR / "pwx-mdm-gui")
+        a_fd, a_tmp_name = tempfile.mkstemp(prefix=".pwx-mdm-agent.", suffix=".new", dir=str(BASE_DIR))
+        g_fd, g_tmp_name = tempfile.mkstemp(prefix=".pwx-mdm-gui.", suffix=".new", dir=str(BASE_DIR))
+        dest_agent_tmp = pathlib.Path(a_tmp_name)
+        dest_gui_tmp = pathlib.Path(g_tmp_name)
+        try:
+            with os.fdopen(a_fd, "wb") as af:
+                af.write(agent_bytes)
+                af.flush()
+            with os.fdopen(g_fd, "wb") as gf:
+                gf.write(gui_bytes)
+                gf.flush()
+            os.chmod(dest_agent_tmp, 0o755)
+            os.chmod(dest_gui_tmp, 0o755)
+            os.replace(str(dest_agent_tmp), str(BASE_DIR / "pwx-mdm-agent"))
+            os.replace(str(dest_gui_tmp), str(BASE_DIR / "pwx-mdm-gui"))
+        except Exception:
+            dest_agent_tmp.unlink(missing_ok=True)
+            dest_gui_tmp.unlink(missing_ok=True)
+            raise
 
     state = load_json(STATE_PATH, {})
     state["lastUpdateStatus"] = f"Auto-updated to v{new_ver} (code {new_code})"
@@ -2285,7 +2313,7 @@ def execute_command(cmd: dict, cfg: dict, policy: dict):
     return "failed", f"Unsupported command: {ctype}"
 
 
-def sync_once(apply_now=True):
+def _sync_once_locked(apply_now=True):
     cfg = load_json(CONFIG_PATH, {})
     run_user = enforce_admin_account_lock(cfg)
     server = str(cfg.get("serverOrigin") or "").rstrip("/")
@@ -2346,17 +2374,19 @@ def sync_once(apply_now=True):
 
     # Auto-update if server advertises a newer agent versionCode, then restart daemon immediately
     latest_code = int(resp.get("latestAgentVersionCode") or 0)
+    should_exec_restart = False
     if policy.get("autoUpdateAgent", True) and latest_code > AGENT_VERSION_CODE:
         ok, upd_msg = perform_self_update(cfg, str(policy.get("agentUpdateUrl") or resp.get("agentUpdateUrl") or ""))
         if ok:
             if "--daemon" in sys.argv:
-                try:
-                    os.execv(sys.executable, [sys.executable, str(BASE_DIR / "pwx-mdm-agent"), *sys.argv[1:]])
-                except Exception:
-                    pass
+                should_exec_restart = True
         else:
+            state = load_json(STATE_PATH, {})
             state["lastUpdateStatus"] = upd_msg
             save_json(STATE_PATH, state)
+
+    if should_exec_restart:
+        return {"ok": True, "restartDaemon": True, "policy": policy, "commandsRun": 0, "status": "Restarting after auto-update", "telemetry": payload}
 
     status_msg = state.get("policySyncStatus", "Synced")
     if apply_now and policy:
@@ -2385,6 +2415,26 @@ def sync_once(apply_now=True):
     state["lastTelemetry"] = payload
     save_json(STATE_PATH, state)
     return {"ok": True, "policy": policy, "commandsRun": len(commands), "status": status_msg, "telemetry": payload}
+
+
+def sync_once(apply_now=True):
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+    result = None
+    with open(SYNC_LOCK_PATH, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            result = _sync_once_locked(apply_now=apply_now)
+        finally:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+    if result and result.get("restartDaemon"):
+        try:
+            os.execv(sys.executable, [sys.executable, str(BASE_DIR / "pwx-mdm-agent"), *sys.argv[1:]])
+        except Exception:
+            pass
+    return result
 
 
 def main():
@@ -3059,6 +3109,17 @@ if [ "$(id -u)" -eq 0 ] && ! id "$REQUIRED_USER" >/dev/null 2>&1; then
   exit 1
 fi
 
+TARGET_HOME="$HOME"
+TARGET_UID="$(id -u)"
+if [ "$(id -u)" -eq 0 ]; then
+  TARGET_UID="$(id -u "$REQUIRED_USER")"
+  TARGET_HOME="$(python3 -c 'import pwd,sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$REQUIRED_USER" 2>/dev/null || getent passwd "$REQUIRED_USER" | cut -d: -f6 || echo "")"
+  if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
+    echo "ERROR: Could not find home directory for '$REQUIRED_USER'." >&2
+    exit 1
+  fi
+fi
+
 if [ "$(id -u)" -eq 0 ] && [ "$IS_IMMUTABLE" -eq 0 ]; then
   INSTALL_MODE="system"
   INSTALL_DIR="/opt/pwx-mdm"
@@ -3069,11 +3130,20 @@ if [ "$(id -u)" -eq 0 ] && [ "$IS_IMMUTABLE" -eq 0 ]; then
   POLKIT_RULE="/etc/polkit-1/rules.d/49-pwx-mdm-lockdown.rules"
 else
   INSTALL_MODE="user"
-  INSTALL_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/pwx-mdm"
-  BIN_DIR="$HOME/.local/bin"
-  APPS_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  ICON_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
-  UNIT_DIR="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  if [ "$(id -u)" -eq 0 ]; then
+    # Running via sudo on immutable OS (e.g. Bazzite): install into REQUIRED_USER's home, NOT /var/roothome
+    INSTALL_DIR="$TARGET_HOME/.local/share/pwx-mdm"
+    BIN_DIR="$TARGET_HOME/.local/bin"
+    APPS_DIR="$TARGET_HOME/.local/share/applications"
+    ICON_DIR="$TARGET_HOME/.local/share/icons/hicolor/256x256/apps"
+    UNIT_DIR="$TARGET_HOME/.config/systemd/user"
+  else
+    INSTALL_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/pwx-mdm"
+    BIN_DIR="$HOME/.local/bin"
+    APPS_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    ICON_DIR="\${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+    UNIT_DIR="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  fi
   POLKIT_RULE=""
 fi
 
@@ -3104,11 +3174,35 @@ fi
 
 echo "Installing PWX Global MDM v${LINUX_AGENT_VERSION} (locked to $REQUIRED_DISPLAY / $REQUIRED_USER)..."
 if [ "$IS_IMMUTABLE" -eq 1 ]; then
-  echo "Detected immutable / rpm-ostree OS (e.g. Bazzite / Fedora Atomic) — using atomic user-space install under $CURRENT_USER."
+  echo "Detected immutable / rpm-ostree OS (e.g. Bazzite / Fedora Atomic) — using atomic user-space install under $REQUIRED_USER."
 fi
 
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR" "$UNIT_DIR"
 chmod 700 "$INSTALL_DIR"
+
+# If run as root on an immutable OS after an older install put files under /var/roothome or /root,
+# migrate saved state/policy/portal token and cleanly stop/remove the old duplicate copy.
+if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_MODE" = "user" ]; then
+  for LEGACY_HOME in /var/roothome /root "$HOME"; do
+    LEGACY_DIR="$LEGACY_HOME/.local/share/pwx-mdm"
+    if [ -n "$LEGACY_HOME" ] && [ "$LEGACY_HOME" != "$TARGET_HOME" ] && [ -d "$LEGACY_DIR" ]; then
+      echo "Migrating older install from $LEGACY_DIR to $INSTALL_DIR..."
+      for KEEP in state.json policy.json portal_token.json; do
+        if [ -f "$LEGACY_DIR/$KEEP" ] && [ ! -f "$INSTALL_DIR/$KEEP" ]; then
+          cp -p "$LEGACY_DIR/$KEEP" "$INSTALL_DIR/$KEEP" 2>/dev/null || true
+        fi
+      done
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now pwx-mdm-agent.service pwx-mdm-agent.timer 2>/dev/null || true
+      fi
+      pkill -f "$LEGACY_DIR/pwx-mdm-agent" 2>/dev/null || true
+      rm -f "$LEGACY_HOME/.config/systemd/user/pwx-mdm-agent.service" "$LEGACY_HOME/.config/systemd/user/pwx-mdm-agent.timer"
+      rm -f "$LEGACY_HOME/.local/bin/pwx-mdm-agent" "$LEGACY_HOME/.local/bin/pwx-global-mdm"
+      rm -f "$LEGACY_HOME/.local/share/applications/pwx-global-mdm.desktop" "$LEGACY_HOME/.local/share/icons/hicolor/256x256/apps/pwx-global-mdm.png"
+      rm -rf "$LEGACY_DIR"
+    fi
+  done
+fi
 
 python3 - "$INSTALL_DIR" "$INSTALL_MODE" <<'__PWX_EXTRACT__'
 import base64, json, os, pathlib, sys
@@ -3141,6 +3235,10 @@ fi
 if [ "$(id -u)" -eq 0 ]; then
   chown -R "$REQUIRED_USER:$REQUIRED_USER" "$INSTALL_DIR"
   chmod 700 "$INSTALL_DIR"
+  if [ "$INSTALL_MODE" = "user" ]; then
+    chown "$REQUIRED_USER:$REQUIRED_USER" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR" "$UNIT_DIR" 2>/dev/null || true
+    chown "$REQUIRED_USER:$REQUIRED_USER" "$TARGET_HOME/.local" "$TARGET_HOME/.local/share" "$TARGET_HOME/.local/share/icons" "$TARGET_HOME/.local/share/icons/hicolor" "$TARGET_HOME/.local/share/icons/hicolor/256x256" "$TARGET_HOME/.config" "$TARGET_HOME/.config/systemd" 2>/dev/null || true
+  fi
 fi
 
 ln -sf "$INSTALL_DIR/pwx-mdm-agent" "$BIN_DIR/pwx-mdm-agent"
@@ -3230,13 +3328,23 @@ Persistent=true
 WantedBy=default.target
 __PWX_USR_TMR__
 
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user daemon-reload 2>/dev/null || true
-    systemctl --user enable --now pwx-mdm-agent.service pwx-mdm-agent.timer 2>/dev/null || true
+  if [ "$(id -u)" -eq 0 ]; then
+    chown "$REQUIRED_USER:$REQUIRED_USER" "$BIN_DIR/pwx-mdm-agent" "$BIN_DIR/pwx-global-mdm" "$APPS_DIR/pwx-global-mdm.desktop" "$UNIT_DIR/pwx-mdm-agent.service" "$UNIT_DIR/pwx-mdm-agent.timer" 2>/dev/null || true
+    [ -f "$ICON_DIR/pwx-global-mdm.png" ] && chown "$REQUIRED_USER:$REQUIRED_USER" "$ICON_DIR/pwx-global-mdm.png" 2>/dev/null || true
   fi
+
   # Enable lingering so $REQUIRED_USER's agent keeps running when other users log in
   if command -v loginctl >/dev/null 2>&1; then
     loginctl enable-linger "$REQUIRED_USER" 2>/dev/null || echo "Tip (one-time): run 'sudo loginctl enable-linger $REQUIRED_USER' so the agent stays active across user switches."
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      su -s /bin/sh "$REQUIRED_USER" -c "XDG_RUNTIME_DIR='/run/user/$TARGET_UID' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$TARGET_UID/bus' systemctl --user daemon-reload && XDG_RUNTIME_DIR='/run/user/$TARGET_UID' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$TARGET_UID/bus' systemctl --user enable --now pwx-mdm-agent.service pwx-mdm-agent.timer && XDG_RUNTIME_DIR='/run/user/$TARGET_UID' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$TARGET_UID/bus' systemctl --user restart pwx-mdm-agent.service" 2>/dev/null || true
+    else
+      systemctl --user daemon-reload 2>/dev/null || true
+      systemctl --user enable --now pwx-mdm-agent.service pwx-mdm-agent.timer 2>/dev/null || true
+      systemctl --user restart pwx-mdm-agent.service 2>/dev/null || true
+    fi
   fi
 fi
 
