@@ -18,7 +18,7 @@ import {
 import {
   enqueueLinuxCommand,
   pollLinuxWebRtcSignals,
-  sendLinuxWebRtcSignal,
+  sendLinuxWebRtcSignalsBatch,
   type LinuxDeviceRecord,
 } from '../services/mdmApiService';
 
@@ -70,6 +70,17 @@ export const LinuxRemoteModal: React.FC<Props> = ({
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const pollInFlightRef = useRef(false);
+  const outQueueRef = useRef<
+    Array<{
+      kind: 'offer' | 'answer' | 'ice' | 'bye';
+      sdp?: string;
+      candidate?: string;
+      sdpMLineIndex?: number;
+    }>
+  >([]);
+  const flushingRef = useRef(false);
+  const gotOfferRef = useRef(false);
   const lastMoveTsRef = useRef(0);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
 
@@ -113,6 +124,9 @@ export const LinuxRemoteModal: React.FC<Props> = ({
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    pollInFlightRef.current = false;
+    gotOfferRef.current = false;
+    outQueueRef.current = [];
     try {
       dcRef.current?.close();
     } catch {
@@ -132,6 +146,37 @@ export const LinuxRemoteModal: React.FC<Props> = ({
       videoRef.current.srcObject = null;
     }
   }, []);
+
+  const flushOutgoingSignals = useCallback(async () => {
+    if (flushingRef.current) return;
+    flushingRef.current = true;
+    try {
+      while (outQueueRef.current.length > 0) {
+        const batch = outQueueRef.current.splice(0, 25);
+        try {
+          const token = await getIdToken();
+          await sendLinuxWebRtcSignalsBatch(token, device.deviceId, batch);
+        } catch {
+          // Best-effort relay; keep draining subsequent signals
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+  }, [device.deviceId, getIdToken]);
+
+  const queueOutgoingSignal = useCallback(
+    (sig: {
+      kind: 'offer' | 'answer' | 'ice' | 'bye';
+      sdp?: string;
+      candidate?: string;
+      sdpMLineIndex?: number;
+    }) => {
+      outQueueRef.current.push(sig);
+      void flushOutgoingSignals();
+    },
+    [flushOutgoingSignals]
+  );
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -167,39 +212,37 @@ export const LinuxRemoteModal: React.FC<Props> = ({
     };
 
     pc.ontrack = (event) => {
-      if (videoRef.current && event.streams[0]) {
-        videoRef.current.srcObject = event.streams[0];
-        void videoRef.current.play().catch(() => undefined);
-      }
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+      // GStreamer webrtcbin may omit msid, leaving event.streams empty — wrap track directly
+      const stream =
+        event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
+      videoEl.muted = true;
+      videoEl.srcObject = stream;
+      void videoEl.play().catch(() => undefined);
     };
 
     pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
-      void (async () => {
-        try {
-          const token = await getIdToken();
-          await sendLinuxWebRtcSignal(token, {
-            deviceId: device.deviceId,
-            kind: 'ice',
-            candidate: event.candidate!.candidate,
-            sdpMLineIndex: event.candidate!.sdpMLineIndex ?? 0,
-          });
-        } catch {
-          // ignore ICE relay hiccups
-        }
-      })();
+      if (!event.candidate || !event.candidate.candidate) return;
+      queueOutgoingSignal({
+        kind: 'ice',
+        candidate: event.candidate.candidate,
+        sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+      });
     };
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         setConnState('live');
-        setWebrtcStatus(`Live WebRTC PipeWire stream connected to ${device.hostname}. Click the video to control mouse & keyboard.`);
+        setWebrtcStatus(
+          `Live WebRTC PipeWire stream connected to ${device.hostname}. Click the video to control mouse & keyboard.`
+        );
       } else if (pc.connectionState === 'connecting') {
         setConnState('connecting');
         setWebrtcStatus('Negotiating encrypted WebRTC connection...');
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
         setConnState('error');
-        setWebrtcStatus(`WebRTC connection ${pc.connectionState}. Start a new session to reconnect.`);
+        setWebrtcStatus(`WebRTC connection ${pc.connectionState}. Click Start Session to reconnect.`);
       } else if (pc.connectionState === 'closed') {
         setConnState('idle');
       }
@@ -207,17 +250,20 @@ export const LinuxRemoteModal: React.FC<Props> = ({
 
     pcRef.current = pc;
     return pc;
-  }, [device.deviceId, device.hostname, getIdToken]);
+  }, [device.hostname, queueOutgoingSignal]);
 
   const startSignalPolling = useCallback(() => {
     if (pollTimerRef.current !== null) return;
     pollTimerRef.current = window.setInterval(() => {
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       void (async () => {
         try {
           const token = await getIdToken();
           const signals = await pollLinuxWebRtcSignals(token, device.deviceId);
           for (const sig of signals) {
             if (sig.kind === 'offer' && sig.sdp) {
+              gotOfferRef.current = true;
               setConnState('connecting');
               setWebrtcStatus('Received WebRTC video offer from PC. Answering...');
               const pc = ensurePeerConnection();
@@ -232,11 +278,12 @@ export const LinuxRemoteModal: React.FC<Props> = ({
               }
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
-              await sendLinuxWebRtcSignal(token, {
-                deviceId: device.deviceId,
-                kind: 'answer',
-                sdp: answer.sdp,
-              });
+              if (answer.sdp) {
+                queueOutgoingSignal({
+                  kind: 'answer',
+                  sdp: answer.sdp,
+                });
+              }
             } else if (sig.kind === 'ice' && sig.candidate) {
               const cand: RTCIceCandidateInit = {
                 candidate: sig.candidate,
@@ -252,18 +299,21 @@ export const LinuxRemoteModal: React.FC<Props> = ({
               } else {
                 pendingIceRef.current.push(cand);
               }
-            } else if (sig.kind === 'bye') {
+            } else if (sig.kind === 'bye' && gotOfferRef.current) {
               cleanupPeer();
               setConnState('idle');
               setWebrtcStatus('Remote desktop session ended.');
+              break;
             }
           }
         } catch {
-          // keep polling briefly
+          // keep polling
+        } finally {
+          pollInFlightRef.current = false;
         }
       })();
     }, 350);
-  }, [cleanupPeer, device.deviceId, ensurePeerConnection, getIdToken]);
+  }, [cleanupPeer, device.deviceId, ensurePeerConnection, getIdToken, queueOutgoingSignal]);
 
   const handleStartWebRtc = async (mode: 'request' | 'enforced') => {
     setStartingMode(mode);
@@ -278,7 +328,7 @@ export const LinuxRemoteModal: React.FC<Props> = ({
       ensurePeerConnection();
       startSignalPolling();
       setWebrtcStatus(
-        `Waiting for ${device.hostname} to open KDE Wayland RemoteDesktop portal & stream PipeWire video (~20s). First connection prompts once on the PC and saves a restore token.`
+        `Waiting for ${device.hostname} to open KDE Wayland RemoteDesktop portal & stream PipeWire video (~8s). First connection prompts once on the PC and saves a restore token.`
       );
       await onCommandQueued?.();
     } catch (err) {
@@ -294,7 +344,7 @@ export const LinuxRemoteModal: React.FC<Props> = ({
     sendInput({ type: 'stop' });
     try {
       const token = await getIdToken();
-      await sendLinuxWebRtcSignal(token, { deviceId: device.deviceId, kind: 'bye' });
+      await sendLinuxWebRtcSignalsBatch(token, device.deviceId, [{ kind: 'bye' }]);
       await enqueueLinuxCommand(token, device.deviceId, 'STOP_REMOTE_CONTROL', {
         transport: 'live',
       });

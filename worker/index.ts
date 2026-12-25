@@ -27,7 +27,7 @@ import {
   sanitizeLinuxRemoteAction,
   sanitizeLinuxRemoteFrame,
   sanitizeLinuxText,
-  sanitizeLinuxWebRtcSignal,
+  sanitizeLinuxWebRtcSignalBatch,
   type LinuxCommand,
   type LinuxCommandType,
   type LinuxDeviceRecord,
@@ -1470,6 +1470,12 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const cmds = await kvReadJson<LinuxCommand[]>(kv, kLinuxCommands(uid), []);
       cmds.push(cmd);
       await kv.put(kLinuxCommands(uid), JSON.stringify(cmds.slice(-300)));
+      if (cmd.type === 'START_REMOTE_CONTROL' && cmd.payload?.transport !== 'krdp') {
+        await Promise.all([
+          kv.delete(kLinuxWebRtcSignals(uid, cleanDevice, 'admin')),
+          kv.delete(kLinuxWebRtcSignals(uid, cleanDevice, 'agent')),
+        ]);
+      }
       return jsonResponse({ ok: true, command: cmd });
     }
 
@@ -1605,17 +1611,17 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const checkinOwner = await verifyMdmCheckinToken(env, token);
       const from: 'admin' | 'agent' = checkinOwner ? 'agent' : 'admin';
       const ownerId = checkinOwner || (await requireFirebaseUser(request, env)).uid;
-      const { deviceId, signal } = sanitizeLinuxWebRtcSignal(body, from);
+      const { deviceId, signals } = sanitizeLinuxWebRtcSignalBatch(body, from);
       const target: 'admin' | 'agent' = from === 'admin' ? 'agent' : 'admin';
       const targetKey = kLinuxWebRtcSignals(ownerId, deviceId, target);
       const cutoff = Date.now() - 90_000;
       const queue = (await kvReadJson<LinuxWebRtcSignal[]>(kv, targetKey, [])).filter((s) => s.ts >= cutoff);
-      queue.push(signal);
-      await kv.put(targetKey, JSON.stringify(queue.slice(-120)), { expirationTtl: 120 });
-      if (signal.kind === 'bye') {
+      queue.push(...signals);
+      await kv.put(targetKey, JSON.stringify(queue.slice(-160)), { expirationTtl: 120 });
+      if (signals.some((s) => s.kind === 'bye')) {
         await kv.delete(kLinuxWebRtcSignals(ownerId, deviceId, from));
       }
-      return jsonResponse({ ok: true, id: signal.id });
+      return jsonResponse({ ok: true, count: signals.length, id: signals[signals.length - 1].id });
     }
 
     const linuxWebRtcGet = path.match(/^\/api\/linux-mdm\/webrtc\/signal\/([a-zA-Z0-9._:-]{1,96})$/);

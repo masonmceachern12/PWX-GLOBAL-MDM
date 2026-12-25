@@ -323,7 +323,7 @@ export function enqueueLinuxRemoteAction(
 // ============================================================================
 
 import {
-  sanitizeLinuxWebRtcSignal,
+  sanitizeLinuxWebRtcSignalBatch,
   type LinuxWebRtcSignal,
 } from '../shared/linuxMdmShared.ts';
 
@@ -333,22 +333,29 @@ function webrtcQueueKey(ownerId: string, deviceId: string, target: 'admin' | 'ag
   return `${ownerId}::${deviceId}::${target}`;
 }
 
+export function clearLinuxWebRtcQueues(ownerId: string, deviceId: string): void {
+  const cleanId = sanitizeLinuxDeviceId(deviceId);
+  if (!cleanId) return;
+  linuxWebRtcQueues.delete(webrtcQueueKey(ownerId, cleanId, 'admin'));
+  linuxWebRtcQueues.delete(webrtcQueueKey(ownerId, cleanId, 'agent'));
+}
+
 export function pushLinuxWebRtcSignal(
   ownerId: string,
   from: 'admin' | 'agent',
   body: Record<string, unknown>
 ): LinuxWebRtcSignal {
-  const { deviceId, signal } = sanitizeLinuxWebRtcSignal(body, from);
+  const { deviceId, signals } = sanitizeLinuxWebRtcSignalBatch(body, from);
   const target: 'admin' | 'agent' = from === 'admin' ? 'agent' : 'admin';
   const key = webrtcQueueKey(ownerId, deviceId, target);
   const cutoff = Date.now() - 90_000;
   const queue = (linuxWebRtcQueues.get(key) || []).filter((s) => s.ts >= cutoff);
-  queue.push(signal);
-  linuxWebRtcQueues.set(key, queue.slice(-120));
-  if (signal.kind === 'bye') {
+  queue.push(...signals);
+  linuxWebRtcQueues.set(key, queue.slice(-160));
+  if (signals.some((s) => s.kind === 'bye')) {
     linuxWebRtcQueues.delete(webrtcQueueKey(ownerId, deviceId, from));
   }
-  return signal;
+  return signals[signals.length - 1];
 }
 
 export function popLinuxWebRtcSignals(
@@ -364,5 +371,6 @@ export function popLinuxWebRtcSignals(
   if (queue.length > 0) linuxWebRtcQueues.delete(key);
   return queue;
 }
+
 
 

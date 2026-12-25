@@ -121,6 +121,9 @@ export function LinuxMdmPanel() {
       setDevices(devs);
       setCommands(cmds);
       setTargetDeviceId((prev) => prev || devs[0]?.deviceId || '');
+      setRemoteDevice((prev) =>
+        prev ? devs.find((d) => d.deviceId === prev.deviceId) || prev : null
+      );
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -146,11 +149,26 @@ export function LinuxMdmPanel() {
         requiredFlatpaks: splitAppIds(requiredFlatpaksInput),
         blockedFlatpaks: splitAppIds(blockedFlatpaksInput),
       });
+      const { ownerId: _o, updatedAtIso: _u, ...rest } = saved;
+      setPolicy({ ...DEFAULT_POLICY, ...rest });
       setRequiredFlatpaksInput((saved.requiredFlatpaks || []).join('\n'));
       setBlockedFlatpaksInput((saved.blockedFlatpaks || []).join('\n'));
+
+      let pushed = 0;
+      if (devices.length > 0) {
+        const results = await Promise.allSettled(
+          devices.map((dev) => enqueueLinuxCommand(idToken, dev.deviceId, 'SYNC_POLICY'))
+        );
+        pushed = results.filter((r) => r.status === 'fulfilled').length;
+        await loadAll();
+      }
+
       setFeedback({
         type: 'ok',
-        text: 'Saved Linux, KDE Plasma 6 Kiosk & Bazzite policy. Devices apply updates on next sync.',
+        text:
+          pushed > 0
+            ? `Saved Linux policy and pushed immediate sync to ${pushed} device(s).`
+            : 'Saved Linux, KDE Plasma 6 Kiosk & Bazzite policy. Devices apply updates automatically on check-in.',
       });
     } catch (err) {
       setFeedback({
@@ -500,10 +518,10 @@ export function LinuxMdmPanel() {
           <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Native KDE Remote Desktop (KRdp), Auto-Update &amp; Account Lock (<span className="font-mono">pwxadmin</span>)
+                Remote Desktop (Wayland WebRTC + KRdp), Auto-Update &amp; Account Lock (<span className="font-mono">pwxadmin</span>)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Configures KDE Plasma 6&apos;s built-in <span className="font-mono">krdpserver</span> (<span className="font-mono">krdpserverrc</span>) with Wayland portal pre-authorization and local TLS certs, restricts the agent to the IT administrator account, prevents non-admin stop/uninstall, and auto-updates verified agent builds.
+                Enables built-in browser WebRTC remote desktop (PipeWire + KDE <span className="font-mono">RemoteDesktop</span> portal) plus auto-configured <span className="font-mono">krdpserver</span> backup, restricts the agent to the IT admin account, and auto-updates verified builds.
               </p>
             </div>
 
@@ -515,7 +533,7 @@ export function LinuxMdmPanel() {
                   onChange={(e) => setPolicy((p) => ({ ...p, remoteAccessEnabled: e.target.checked }))}
                   className="mt-0.5 accent-green-800"
                 />
-                <span className="font-medium text-slate-800 leading-snug">Enable Native KDE Remote Desktop (KRdp)</span>
+                <span className="font-medium text-slate-800 leading-snug">Enable Remote Desktop (WebRTC + KRdp)</span>
               </label>
               <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer">
                 <input

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, CheckCircle2, PauseCircle, X } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, PauseCircle, X, Pencil } from 'lucide-react';
 import {
   MDM_LIMITS,
   type CompliancePolicy,
@@ -12,6 +12,7 @@ import {
   createPolicy,
   deletePolicy,
   togglePolicyEnabled,
+  updatePolicy,
 } from '../services/mdmService';
 
 interface PoliciesViewProps {
@@ -46,6 +47,7 @@ export function PoliciesView({
   actorEmail,
 }: PoliciesViewProps) {
   const [showCreate, setShowCreate] = useState(false);
+  const [editingPolicy, setEditingPolicy] = useState<CompliancePolicy | null>(null);
   const [name, setName] = useState('');
   const [category, setCategory] = useState<PolicyCategory>('Encryption');
   const [platform, setPlatform] = useState<PolicyPlatform>('All');
@@ -56,12 +58,37 @@ export function PoliciesView({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingPolicy(null);
+    setName('');
+    setCategory('Encryption');
+    setPlatform('All');
+    setEnforcement('Flag Non-Compliant');
+    setRuleKey('disk_encryption_required');
+    setRuleValue('true');
+    setDescription('');
+    setError(null);
+  };
+
+  const openEdit = (policy: CompliancePolicy) => {
+    setEditingPolicy(policy);
+    setName(policy.name);
+    setCategory(policy.category);
+    setPlatform(policy.platform);
+    setEnforcement(policy.enforcement);
+    setRuleKey(policy.ruleKey);
+    setRuleValue(policy.ruleValue);
+    setDescription(policy.description);
+    setError(null);
+    setShowCreate(true);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await createPolicy(ownerId, actorEmail, {
+      const payload = {
         name,
         category,
         platform,
@@ -69,14 +96,36 @@ export function PoliciesView({
         description,
         ruleKey,
         ruleValue,
-      });
-      setName('');
-      setDescription('');
+      };
+      if (editingPolicy) {
+        await updatePolicy(ownerId, actorEmail, editingPolicy, payload);
+      } else {
+        await createPolicy(ownerId, actorEmail, payload);
+      }
+      resetForm();
       setShowCreate(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create policy.');
+      setError(err instanceof Error ? err.message : 'Unable to save policy.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggle = async (policy: CompliancePolicy) => {
+    setError(null);
+    try {
+      await togglePolicyEnabled(ownerId, actorEmail, policy);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update policy status.');
+    }
+  };
+
+  const handleDelete = async (policyId: string) => {
+    setError(null);
+    try {
+      await deletePolicy(policyId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete policy.');
     }
   };
 
@@ -93,7 +142,10 @@ export function PoliciesView({
         </div>
         <button
           type="button"
-          onClick={() => setShowCreate(true)}
+          onClick={() => {
+            resetForm();
+            setShowCreate(true);
+          }}
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -101,13 +153,30 @@ export function PoliciesView({
         </button>
       </div>
 
+      {error && !showCreate && (
+        <div
+          className="px-4 py-2.5 rounded-lg border border-red-200 bg-red-50 text-xs font-medium text-red-800 flex items-center justify-between gap-4"
+          role="alert"
+        >
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="font-semibold">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {showCreate && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Create Compliance Baseline</h2>
+            <h2 className="text-sm font-bold text-slate-900">
+              {editingPolicy ? `Edit Policy: ${editingPolicy.name}` : 'Create Compliance Baseline'}
+            </h2>
             <button
               type="button"
-              onClick={() => setShowCreate(false)}
+              onClick={() => {
+                setShowCreate(false);
+                resetForm();
+              }}
               className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
             >
               <X className="w-4 h-4" />
@@ -118,7 +187,7 @@ export function PoliciesView({
               {error}
             </p>
           )}
-          <form onSubmit={handleCreate} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="md:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Policy Name</label>
@@ -159,6 +228,7 @@ export function PoliciesView({
                   <option value="iOS">iOS</option>
                   <option value="Android">Android</option>
                   <option value="Windows">Windows</option>
+                  <option value="Linux">Linux (KDE / Bazzite)</option>
                 </select>
               </div>
             </div>
@@ -216,7 +286,10 @@ export function PoliciesView({
             <div className="flex justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setShowCreate(false)}
+                onClick={() => {
+                  setShowCreate(false);
+                  resetForm();
+                }}
                 className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
               >
                 Cancel
@@ -226,7 +299,7 @@ export function PoliciesView({
                 disabled={submitting}
                 className="px-4 py-2 text-xs font-semibold text-white bg-green-800 rounded-lg hover:bg-green-900 disabled:opacity-60"
               >
-                {submitting ? 'Saving...' : 'Create Policy'}
+                {submitting ? 'Saving...' : editingPolicy ? 'Save Changes' : 'Create Policy'}
               </button>
             </div>
           </form>
@@ -286,7 +359,7 @@ export function PoliciesView({
 
                     <button
                       type="button"
-                      onClick={() => togglePolicyEnabled(ownerId, actorEmail, policy)}
+                      onClick={() => void handleToggle(policy)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                         policy.enabled
                           ? 'text-green-800 bg-green-50 border-green-200 hover:bg-green-100'
@@ -308,7 +381,16 @@ export function PoliciesView({
 
                     <button
                       type="button"
-                      onClick={() => deletePolicy(policy.id)}
+                      onClick={() => openEdit(policy)}
+                      aria-label={`Edit ${policy.name}`}
+                      className="p-2 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(policy.id)}
                       aria-label={`Delete ${policy.name}`}
                       className="p-2 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
                     >

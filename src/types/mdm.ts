@@ -1,7 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type DevicePlatform = 'macOS' | 'iOS' | 'Android' | 'Windows';
-export type PolicyPlatform = 'All' | DevicePlatform;
+export type PolicyPlatform = 'All' | DevicePlatform | 'Linux';
 export type DeviceOwnership = 'Corporate' | 'BYOD';
 export type ComplianceStatus = 'Compliant' | 'Outdated OS' | 'Non-Compliant' | 'Locked' | 'Wiped';
 export type LockState = 'Unlocked' | 'Locked' | 'Lost Mode';

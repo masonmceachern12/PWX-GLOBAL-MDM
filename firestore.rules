@@ -110,7 +110,7 @@ service cloud.firestore {
         && data.ownerId is string && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
         && data.category is string && data.category in ['Encryption', 'OS Baseline', 'Passcode', 'Network & VPN', 'Restrictions']
-        && data.platform is string && data.platform in ['All', 'macOS', 'iOS', 'Android', 'Windows']
+        && data.platform is string && data.platform in ['All', 'macOS', 'iOS', 'Android', 'Windows', 'Linux']
         && data.enforcement is string && data.enforcement in ['Flag Non-Compliant', 'Notify User', 'Auto-Quarantine']
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
         && data.ruleKey is string && data.ruleKey.size() >= 1 && data.ruleKey.size() <= 48

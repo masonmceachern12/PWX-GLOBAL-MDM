@@ -248,8 +248,40 @@ export function sanitizeLinuxWebRtcSignal(
   return { deviceId, signal };
 }
 
-export const LINUX_AGENT_VERSION = '2.0.0';
-export const LINUX_AGENT_VERSION_CODE = 5;
+export function sanitizeLinuxWebRtcSignalBatch(
+  body: Record<string, unknown>,
+  from: 'admin' | 'agent'
+): { deviceId: string; signals: LinuxWebRtcSignal[] } {
+  const deviceId = sanitizeLinuxDeviceId(body.deviceId);
+  if (!deviceId || deviceId.length < 3) {
+    throw new Error('Valid deviceId is required.');
+  }
+  const rawList = Array.isArray(body.signals) ? body.signals : null;
+  if (rawList) {
+    const out: LinuxWebRtcSignal[] = [];
+    for (const item of rawList.slice(0, 40)) {
+      if (!item || typeof item !== 'object') continue;
+      try {
+        const { signal } = sanitizeLinuxWebRtcSignal(
+          { ...(item as Record<string, unknown>), deviceId },
+          from
+        );
+        out.push(signal);
+      } catch {
+        // Skip invalid individual entries in batch
+      }
+    }
+    if (out.length === 0) {
+      throw new Error('No valid WebRTC signals in batch.');
+    }
+    return { deviceId, signals: out };
+  }
+  const { signal } = sanitizeLinuxWebRtcSignal(body, from);
+  return { deviceId, signals: [signal] };
+}
+
+export const LINUX_AGENT_VERSION = '2.1.0';
+export const LINUX_AGENT_VERSION_CODE = 6;
 export const LINUX_BRAND_ICON_PATH = '/assets/aistudio/New_Project_ebd7d0cc.png';
 export const DEFAULT_LINUX_ADMIN_USER = 'pwxadmin';
 export const DEFAULT_LINUX_ADMIN_DISPLAY = 'PWXGLOBAL IT administrator';
@@ -499,7 +531,7 @@ export function sanitizeLinuxRemoteFrame(body: Record<string, unknown>): {
       mimeType,
       width: clampLinuxInt(body.width, 100, 3840, 1280),
       height: clampLinuxInt(body.height, 100, 2160, 720),
-      captureTool: sanitizeLinuxText(body.captureTool, 40) || 'spectacle',
+      captureTool: sanitizeLinuxText(body.captureTool, 40) || 'webrtc-pipewire',
       inputTool: sanitizeLinuxText(body.inputTool, 40),
       inputEnabled: Boolean(body.inputEnabled),
       captureSource: body.captureSource === 'enforced' ? 'enforced' : 'request',
@@ -710,6 +742,89 @@ def install_signal_guards(cfg: dict):
             pass
 
 
+def ensure_desktop_env():
+    """Populate XDG/D-Bus/Wayland/X11 env vars when running under systemd or linger."""
+    uid = os.getuid()
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    if pathlib.Path(runtime).exists():
+        os.environ["XDG_RUNTIME_DIR"] = runtime
+        bus_sock = pathlib.Path(runtime) / "bus"
+        if bus_sock.exists() and not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime}/bus"
+        if not os.environ.get("WAYLAND_DISPLAY"):
+            for entry in sorted(pathlib.Path(runtime).glob("wayland-*")):
+                if not entry.name.endswith(".lock"):
+                    os.environ["WAYLAND_DISPLAY"] = entry.name
+                    break
+
+    # Pull live desktop session vars from active KDE/Wayland processes if still missing
+    if not (os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and os.environ.get("DISPLAY")):
+        wanted = ("DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "KDE_FULL_SESSION")
+        proc_dir = pathlib.Path("/proc")
+        if proc_dir.exists():
+            for pid_dir in proc_dir.iterdir():
+                if not pid_dir.name.isdigit():
+                    continue
+                try:
+                    st = pid_dir.stat()
+                    if st.st_uid != uid:
+                        continue
+                    comm = (pid_dir / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+                    if comm not in ("plasmashell", "kwin_wayland", "kwin_x11", "kded6", "kded5", "startplasma-way"):
+                        continue
+                    raw_env = (pid_dir / "environ").read_bytes().split(bytes([0]))
+                    for kv in raw_env:
+                        if b"=" not in kv:
+                            continue
+                        k_b, v_b = kv.split(b"=", 1)
+                        k = k_b.decode("utf-8", errors="ignore")
+                        if k in wanted and not os.environ.get(k):
+                            val = v_b.decode("utf-8", errors="ignore").strip()
+                            if val:
+                                os.environ[k] = val
+                except Exception:
+                    continue
+
+    # Last fallback: ask systemd --user for its imported environment
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        sc = shutil.which("systemctl")
+        if sc:
+            try:
+                res = subprocess.run(
+                    [sc, "--user", "show-environment"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=4, check=False
+                )
+                if res.returncode == 0:
+                    for line in res.stdout.splitlines():
+                        if "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        if k in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP") and v and not os.environ.get(k):
+                            os.environ[k] = v
+            except Exception:
+                pass
+
+
+def resolve_active_session_id() -> str:
+    lc = shutil.which("loginctl")
+    if not lc:
+        return ""
+    cur = current_username()
+    try:
+        res = subprocess.run(
+            [lc, "list-sessions", "--no-legend"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, check=False
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 3 and parts[2] == cur:
+                    return parts[0]
+    except Exception:
+        pass
+    return ""
+
+
 def run_cmd(args, timeout=25):
     try:
         res = subprocess.run(
@@ -719,6 +834,7 @@ def run_cmd(args, timeout=25):
             text=True,
             timeout=timeout,
             check=False,
+            env=os.environ.copy(),
         )
         return res.returncode, res.stdout.strip(), res.stderr.strip()
     except Exception as exc:
@@ -813,6 +929,34 @@ def is_krdp_running(unit_name: str = "") -> bool:
     return False
 
 
+def choose_webrtc_encoder(Gst):
+    """Select the best available WebRTC-compatible video encoder on this distro."""
+    candidates = [
+        (
+            "VP8",
+            "vp8enc",
+            "vp8enc deadline=1 cpu-used=4 target-bitrate=2000000 keyframe-max-dist=60 error-resilient=partitions ! rtpvp8pay pt=96 mtu=1200 ! application/x-rtp,media=video,encoding-name=VP8,payload=96",
+            "rtpvp8pay",
+        ),
+        (
+            "H264",
+            "openh264enc",
+            "openh264enc bitrate=2000000 complexity=0 ! h264parse config-interval=-1 ! rtph264pay pt=96 mtu=1200 config-interval=-1 ! application/x-rtp,media=video,encoding-name=H264,payload=96,profile-level-id=42e01f",
+            "rtph264pay",
+        ),
+        (
+            "H264",
+            "x264enc",
+            "x264enc tune=zerolatency speed-preset=ultrafast bitrate=2000 key-int-max=60 ! h264parse config-interval=-1 ! rtph264pay pt=96 mtu=1200 config-interval=-1 ! application/x-rtp,media=video,encoding-name=H264,payload=96,profile-level-id=42e01f",
+            "rtph264pay",
+        ),
+    ]
+    for codec, enc, fragment, pay in candidates:
+        if Gst.ElementFactory.find(enc) is not None and Gst.ElementFactory.find(pay) is not None:
+            return codec, enc, fragment
+    return "", "", ""
+
+
 def detect_webrtc_support():
     missing = []
     try:
@@ -822,9 +966,12 @@ def detect_webrtc_support():
         gi.require_version("GstSdp", "1.0")
         from gi.repository import Gst, Gio
         Gst.init(None)
-        for elem in ("pipewiresrc", "videoconvert", "vp8enc", "rtpvp8pay", "webrtcbin"):
+        for elem in ("pipewiresrc", "videoconvert", "webrtcbin"):
             if Gst.ElementFactory.find(elem) is None:
                 missing.append(f"gst:{elem}")
+        codec, _enc, _frag = choose_webrtc_encoder(Gst)
+        if not codec:
+            missing.append("gst:vp8enc/openh264enc/x264enc")
         _ = Gio
     except Exception as exc:
         missing.append(str(exc)[:60] or "python3-gobject/gstreamer")
@@ -1300,7 +1447,9 @@ def stop_webrtc_worker():
 
 
 def run_webrtc_session():
+    import queue as py_queue
     import threading
+    ensure_desktop_env()
     cfg = load_json(CONFIG_PATH, {})
     enforce_admin_account_lock(cfg)
     server = str(cfg.get("serverOrigin") or "").rstrip("/")
@@ -1314,7 +1463,13 @@ def run_webrtc_session():
         msg = f"WebRTC dependencies missing: {missing}"
         WEBRTC_ERR_PATH.write_text(msg, encoding="utf-8")
         try:
-            api_request(f"{server}/api/linux-mdm/webrtc/signal", token, method="POST", payload={"deviceId": device_id, "kind": "bye"}, timeout=6)
+            api_request(
+                f"{server}/api/linux-mdm/webrtc/signal",
+                token,
+                method="POST",
+                payload={"deviceId": device_id, "kind": "bye"},
+                timeout=6,
+            )
         except Exception:
             pass
         return 1
@@ -1326,6 +1481,17 @@ def run_webrtc_session():
     from gi.repository import Gio, GLib, Gst, GstSdp, GstWebRTC
 
     Gst.init(None)
+    _codec, _enc_name, enc_fragment = choose_webrtc_encoder(Gst)
+    if not enc_fragment:
+        WEBRTC_ERR_PATH.write_text("No compatible GStreamer encoder (vp8enc/openh264enc/x264enc)", encoding="utf-8")
+        return 1
+
+    # Drain any stale signaling messages from a previous session
+    try:
+        api_request(f"{server}/api/linux-mdm/webrtc/signal/{device_id}?role=agent", token, method="GET", payload=None, timeout=6)
+    except Exception:
+        pass
+
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     sender = bus.get_unique_name().lstrip(":").replace(".", "_")
 
@@ -1367,70 +1533,84 @@ def run_webrtc_session():
     def unpack_val(v):
         return v.unpack() if hasattr(v, "unpack") else v
 
-    # 1) Create RemoteDesktop session via official KDE Wayland portal
-    t1 = make_tok("pwx_cs")
-    st1 = make_tok("pwx_sess")
-    code, res = portal_request(
-        RD_IFACE, "CreateSession",
-        GLib.Variant("(a{sv})", ({
-            "handle_token": GLib.Variant("s", t1),
-            "session_handle_token": GLib.Variant("s", st1),
-        },)),
-        t1, 15,
-    )
-    if code != 0 or "session_handle" not in res:
-        WEBRTC_ERR_PATH.write_text(f"Portal CreateSession failed (code={code})", encoding="utf-8")
-        return 1
-    session_handle = str(unpack_val(res["session_handle"]))
+    def open_portal_session(use_restore_token: bool):
+        t1 = make_tok("pwx_cs")
+        st1 = make_tok("pwx_sess")
+        code, res = portal_request(
+            RD_IFACE, "CreateSession",
+            GLib.Variant("(a{sv})", ({
+                "handle_token": GLib.Variant("s", t1),
+                "session_handle_token": GLib.Variant("s", st1),
+            },)),
+            t1, 15,
+        )
+        if code != 0 or "session_handle" not in res:
+            return None, None, f"Portal CreateSession failed (code={code})"
+        sh = str(unpack_val(res["session_handle"]))
 
-    # 2) Select keyboard + pointer devices with persistent restore token
-    saved_tok_data = load_json(PORTAL_TOKEN_PATH, {})
-    restore_token = str(saved_tok_data.get("restoreToken") or "").strip()
-    t2 = make_tok("pwx_sd")
-    dev_opts = {
-        "handle_token": GLib.Variant("s", t2),
-        "types": GLib.Variant("u", 3),          # 1=keyboard | 2=pointer
-        "persist_mode": GLib.Variant("u", 2),   # persist across sessions
-    }
-    if restore_token:
-        dev_opts["restore_token"] = GLib.Variant("s", restore_token)
-    code, _ = portal_request(
-        RD_IFACE, "SelectDevices",
-        GLib.Variant("(oa{sv})", (session_handle, dev_opts)),
-        t2, 15,
-    )
-    if code != 0:
-        WEBRTC_ERR_PATH.write_text(f"Portal SelectDevices failed (code={code})", encoding="utf-8")
-        return 1
+        dev_opts = {
+            "handle_token": GLib.Variant("s", make_tok("pwx_sd")),
+            "types": GLib.Variant("u", 3),          # 1=keyboard | 2=pointer
+            "persist_mode": GLib.Variant("u", 2),   # persist across sessions
+        }
+        if use_restore_token:
+            saved_tok_data = load_json(PORTAL_TOKEN_PATH, {})
+            restore_token = str(saved_tok_data.get("restoreToken") or "").strip()
+            if restore_token:
+                dev_opts["restore_token"] = GLib.Variant("s", restore_token)
+        code, _ = portal_request(
+            RD_IFACE, "SelectDevices",
+            GLib.Variant("(oa{sv})", (sh, dev_opts)),
+            dev_opts["handle_token"].unpack(), 15,
+        )
+        if code != 0:
+            return sh, None, f"Portal SelectDevices failed (code={code})"
 
-    # 3) Select monitor ScreenCast source (embedded cursor)
-    t3 = make_tok("pwx_ss")
-    code, _ = portal_request(
-        SC_IFACE, "SelectSources",
-        GLib.Variant("(oa{sv})", (session_handle, {
-            "handle_token": GLib.Variant("s", t3),
-            "types": GLib.Variant("u", 1),        # monitor
-            "multiple": GLib.Variant("b", False),
-            "cursor_mode": GLib.Variant("u", 2),  # embedded cursor
-        })),
-        t3, 15,
-    )
-    if code != 0:
-        WEBRTC_ERR_PATH.write_text(f"Portal SelectSources failed (code={code})", encoding="utf-8")
-        return 1
+        t3 = make_tok("pwx_ss")
+        code, _ = portal_request(
+            SC_IFACE, "SelectSources",
+            GLib.Variant("(oa{sv})", (sh, {
+                "handle_token": GLib.Variant("s", t3),
+                "types": GLib.Variant("u", 1),        # monitor
+                "multiple": GLib.Variant("b", False),
+                "cursor_mode": GLib.Variant("u", 2),  # embedded cursor
+            })),
+            t3, 15,
+        )
+        if code != 0:
+            return sh, None, f"Portal SelectSources failed (code={code})"
 
-    # 4) Start session (first time shows one KDE approval; restore_token makes future sessions silent)
+        t4 = make_tok("pwx_st")
+        code, start_res = portal_request(
+            RD_IFACE, "Start",
+            GLib.Variant("(osa{sv})", (sh, "", {
+                "handle_token": GLib.Variant("s", t4),
+            })),
+            t4, 60,
+        )
+        if code != 0:
+            return sh, None, f"Portal Start declined or failed (code={code})"
+        return sh, start_res, ""
+
     notify_desktop("PWX Global Remote Desktop", "IT administrator started a live Wayland WebRTC session.")
-    t4 = make_tok("pwx_st")
-    code, start_res = portal_request(
-        RD_IFACE, "Start",
-        GLib.Variant("(osa{sv})", (session_handle, "", {
-            "handle_token": GLib.Variant("s", t4),
-        })),
-        t4, 60,
-    )
-    if code != 0:
-        WEBRTC_ERR_PATH.write_text(f"Portal Start declined or failed (code={code})", encoding="utf-8")
+    has_saved_token = bool(str(load_json(PORTAL_TOKEN_PATH, {}).get("restoreToken") or "").strip())
+    session_handle, start_res, portal_err = open_portal_session(use_restore_token=has_saved_token)
+    # Auto-clear stale restore_token and retry once cleanly
+    if start_res is None and has_saved_token:
+        try:
+            if session_handle:
+                bus.call_sync(PORTAL_DEST, session_handle, "org.freedesktop.portal.Session", "Close", None, None, Gio.DBusCallFlags.NONE, -1, None)
+        except Exception:
+            pass
+        PORTAL_TOKEN_PATH.unlink(missing_ok=True)
+        session_handle, start_res, portal_err = open_portal_session(use_restore_token=False)
+
+    if start_res is None or not session_handle:
+        WEBRTC_ERR_PATH.write_text(portal_err or "Portal start failed", encoding="utf-8")
+        try:
+            api_request(f"{server}/api/linux-mdm/webrtc/signal", token, method="POST", payload={"deviceId": device_id, "kind": "bye"}, timeout=6)
+        except Exception:
+            pass
         return 1
 
     new_restore = str(unpack_val(start_res.get("restore_token")) or "").strip()
@@ -1447,7 +1627,7 @@ def run_webrtc_session():
     stream_w = int(size_tuple[0]) if size_tuple and len(size_tuple) >= 2 else 1920
     stream_h = int(size_tuple[1]) if size_tuple and len(size_tuple) >= 2 else 1080
 
-    # 5) Open PipeWire Remote FD
+    # Open PipeWire Remote FD
     ret_var, out_fds = bus.call_with_unix_fd_list_sync(
         PORTAL_DEST, PORTAL_PATH, SC_IFACE, "OpenPipeWireRemote",
         GLib.Variant("(oa{sv})", (session_handle, {})),
@@ -1456,27 +1636,61 @@ def run_webrtc_session():
     fd_idx = ret_var.unpack()[0]
     pw_fd = out_fds.get(fd_idx)
 
-    # 6) Build real GStreamer PipeWire -> VP8 -> WebRTC pipeline
+    # Build live GStreamer PipeWire -> VP8/H264 -> WebRTC pipeline
     pipe_desc = (
         f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true ! "
         "videoconvert ! video/x-raw,format=I420 ! "
         "queue max-size-buffers=2 leaky=downstream ! "
-        "vp8enc deadline=1 cpu-used=4 target-bitrate=2000000 keyframe-max-dist=60 error-resilient=partitions ! "
-        "rtpvp8pay pt=96 mtu=1200 ! "
-        "application/x-rtp,media=video,encoding-name=VP8,payload=96 ! "
+        f"{enc_fragment} ! "
         "webrtcbin name=webrtc bundle-policy=max-bundle stun-server=stun://stun.l.google.com:19302"
     )
-    pipeline = Gst.parse_launch(pipe_desc)
+    try:
+        pipeline = Gst.parse_launch(pipe_desc)
+    except Exception as exc:
+        WEBRTC_ERR_PATH.write_text(f"Pipeline error: {exc}", encoding="utf-8")
+        try:
+            os.close(pw_fd)
+        except Exception:
+            pass
+        return 1
+
     webrtc = pipeline.get_by_name("webrtc")
     main_loop = GLib.MainLoop()
     stop_event = threading.Event()
+    out_queue = py_queue.Queue()
+    offer_sent = {"done": False}
+    dc_state = {"created": False}
 
-    def post_sig(payload: dict):
-        payload["deviceId"] = device_id
-        try:
-            api_request(f"{server}/api/linux-mdm/webrtc/signal", token, method="POST", payload=payload, timeout=8)
-        except Exception:
-            pass
+    def enqueue_sig(payload: dict):
+        out_queue.put(payload)
+
+    def signal_sender_loop():
+        """Single ordered sender prevents concurrent KV overwrites on Cloudflare Worker."""
+        while True:
+            try:
+                first = out_queue.get(timeout=0.4)
+            except py_queue.Empty:
+                if stop_event.is_set():
+                    break
+                continue
+            batch = [first]
+            while len(batch) < 25:
+                try:
+                    batch.append(out_queue.get_nowait())
+                except py_queue.Empty:
+                    break
+            try:
+                api_request(
+                    f"{server}/api/linux-mdm/webrtc/signal",
+                    token,
+                    method="POST",
+                    payload={"deviceId": device_id, "signals": batch},
+                    timeout=10,
+                )
+            except Exception:
+                pass
+            if stop_event.is_set() and out_queue.empty():
+                break
 
     def handle_portal_input(raw_msg: str):
         try:
@@ -1525,7 +1739,9 @@ def run_webrtc_session():
                         None, Gio.DBusCallFlags.NONE, -1, None,
                     )
             elif etype == "lock":
-                run_cmd(["loginctl", "lock-session"], timeout=5)
+                sid = resolve_active_session_id()
+                args = ["loginctl", "lock-session", sid] if sid else ["loginctl", "lock-session"]
+                run_cmd(args, timeout=5)
             elif etype == "stop":
                 stop_event.set()
                 GLib.idle_add(main_loop.quit)
@@ -1535,38 +1751,68 @@ def run_webrtc_session():
     def attach_dc(dc):
         if dc is None:
             return
-        dc.connect("on-message-string", lambda _d, msg: handle_portal_input(msg))
+        try:
+            dc.connect("on-message-string", lambda _d, msg: handle_portal_input(msg))
+        except Exception:
+            pass
 
-    dc = webrtc.emit("create-data-channel", "pwx-input", None)
-    attach_dc(dc)
-    webrtc.connect("on-data-channel", lambda _w, chan: attach_dc(chan))
+    def ensure_data_channel():
+        if dc_state["created"]:
+            return
+        dc_state["created"] = True
+        try:
+            dc = webrtc.emit("create-data-channel", "pwx-input", None)
+            attach_dc(dc)
+        except Exception:
+            pass
 
     def on_ice(_w, mline, candidate):
-        threading.Thread(
-            target=post_sig,
-            args=({"kind": "ice", "sdpMLineIndex": int(mline), "candidate": str(candidate)},),
-            daemon=True,
-        ).start()
+        if candidate:
+            enqueue_sig({"kind": "ice", "sdpMLineIndex": int(mline), "candidate": str(candidate)})
+
+    def on_local_desc_set(_promise, sdp_text, _u2):
+        enqueue_sig({"kind": "offer", "sdp": sdp_text})
 
     def on_offer_created(promise, _u1, _u2):
+        if offer_sent["done"]:
+            return
         reply = promise.get_reply()
+        if reply is None:
+            return
         offer = reply.get_value("offer")
-        p2 = Gst.Promise.new()
-        webrtc.emit("set-local-description", offer, p2)
-        p2.interrupt()
+        if offer is None:
+            return
+        offer_sent["done"] = True
         sdp_text = offer.sdp.as_text()
-        threading.Thread(
-            target=post_sig,
-            args=({"kind": "offer", "sdp": sdp_text},),
-            daemon=True,
-        ).start()
+        p_set = Gst.Promise.new_with_change_func(on_local_desc_set, sdp_text, None)
+        webrtc.emit("set-local-description", offer, p_set)
 
     def on_negotiation_needed(_w):
+        if offer_sent["done"]:
+            return
+        ensure_data_channel()
         p = Gst.Promise.new_with_change_func(on_offer_created, None, None)
         webrtc.emit("create-offer", None, p)
 
     webrtc.connect("on-ice-candidate", on_ice)
     webrtc.connect("on-negotiation-needed", on_negotiation_needed)
+    webrtc.connect("on-data-channel", lambda _w, chan: attach_dc(chan))
+
+    # Watch GStreamer bus so pipeline errors terminate cleanly instead of hanging
+    gst_bus = pipeline.get_bus()
+    gst_bus.add_signal_watch()
+
+    def on_bus_msg(_bus, msg):
+        if msg.type == Gst.MessageType.ERROR:
+            err, _dbg = msg.parse_error()
+            WEBRTC_ERR_PATH.write_text(f"GStreamer error: {err}", encoding="utf-8")
+            stop_event.set()
+            main_loop.quit()
+        elif msg.type == Gst.MessageType.EOS:
+            stop_event.set()
+            main_loop.quit()
+
+    gst_bus.connect("message", on_bus_msg)
 
     def apply_remote_signal(sig: dict):
         kind = sig.get("kind")
@@ -1574,9 +1820,7 @@ def run_webrtc_session():
             res_s, sdpmsg = GstSdp.SDPMessage.new_from_text(str(sig["sdp"]))
             if res_s == GstSdp.SDPResult.OK:
                 ans = GstWebRTC.WebRTCSessionDescription.new(GstWebRTC.WebRTCSDPType.ANSWER, sdpmsg)
-                p = Gst.Promise.new()
-                webrtc.emit("set-remote-description", ans, p)
-                p.interrupt()
+                webrtc.emit("set-remote-description", ans, None)
         elif kind == "ice" and sig.get("candidate"):
             webrtc.emit("add-ice-candidate", int(sig.get("sdpMLineIndex") or 0), str(sig["candidate"]))
         elif kind == "bye":
@@ -1594,7 +1838,7 @@ def run_webrtc_session():
                         GLib.idle_add(apply_remote_signal, sig)
             except Exception:
                 pass
-            time.sleep(0.3)
+            time.sleep(0.35)
         GLib.idle_add(main_loop.quit)
 
     def on_term(_sig, _frame):
@@ -1606,6 +1850,12 @@ def run_webrtc_session():
     except Exception:
         pass
 
+    sender_thread = threading.Thread(target=signal_sender_loop, daemon=True)
+    sender_thread.start()
+
+    # Transition to READY -> create data channel -> PLAYING so SCTP negotiates reliably
+    pipeline.set_state(Gst.State.READY)
+    ensure_data_channel()
     pipeline.set_state(Gst.State.PLAYING)
     poller = threading.Thread(target=poll_signals, daemon=True)
     poller.start()
@@ -1613,6 +1863,8 @@ def run_webrtc_session():
         main_loop.run()
     finally:
         stop_event.set()
+        enqueue_sig({"kind": "bye"})
+        sender_thread.join(timeout=3.0)
         pipeline.set_state(Gst.State.NULL)
         try:
             os.close(pw_fd)
@@ -1622,7 +1874,6 @@ def run_webrtc_session():
             bus.call_sync(PORTAL_DEST, session_handle, "org.freedesktop.portal.Session", "Close", None, None, Gio.DBusCallFlags.NONE, -1, None)
         except Exception:
             pass
-        post_sig({"kind": "bye"})
         REMOTE_PID_PATH.unlink(missing_ok=True)
         REMOTE_LOCK_PATH.unlink(missing_ok=True)
     return 0
@@ -1706,11 +1957,15 @@ def qdbus_eval_plasma(script: str):
 
 
 def reconfigure_kde():
+    ensure_desktop_env()
+    kbs = which_any("kbuildsycoca6", "kbuildsycoca5")
+    if kbs:
+        run_cmd([kbs], timeout=8)
     qdbus = which_any("qdbus6", "qdbus-qt6", "qdbus")
     if qdbus:
         run_cmd([qdbus, "org.kde.KWin", "/KWin", "reconfigure"], timeout=5)
         run_cmd([qdbus, "org.kde.keyboard", "/Layouts", "reloadConfig"], timeout=5)
-        run_cmd([qdbus, "org.kde.klauncher", "/KLauncher", "reparseConfiguration"], timeout=5)
+        run_cmd([qdbus, "org.freedesktop.ScreenSaver", "/ScreenSaver", "configure"], timeout=5)
         return True
     gdbus = which_any("gdbus")
     if gdbus:
@@ -1720,6 +1975,15 @@ def reconfigure_kde():
                 "--dest", "org.kde.KWin",
                 "--object-path", "/KWin",
                 "--method", "org.kde.KWin.reconfigure",
+            ],
+            timeout=5,
+        )
+        run_cmd(
+            [
+                gdbus, "call", "--session",
+                "--dest", "org.freedesktop.ScreenSaver",
+                "--object-path", "/ScreenSaver",
+                "--method", "org.freedesktop.ScreenSaver.configure",
             ],
             timeout=5,
         )
@@ -1749,6 +2013,7 @@ def apply_kde_wallpaper(url: str):
         "  d.wallpaperPlugin = 'org.kde.image';"
         "  d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];"
         f"  d.writeConfig('Image', '{safe_uri}');"
+        "  d.reloadConfig();"
         "}"
     )
     ok, err = qdbus_eval_plasma(js)
@@ -1756,9 +2021,13 @@ def apply_kde_wallpaper(url: str):
 
 
 def apply_policy(policy: dict, cfg: dict):
+    ensure_desktop_env()
     notes = []
     if not isinstance(policy, dict):
         return "No policy payload"
+
+    # Persist policy immediately so UI/status always reflects latest synced rules
+    save_json(POLICY_PATH, policy)
 
     # Sync admin lock metadata into local config (cannot disable pwxadmin lock locally without policy)
     if policy.get("requiredAdminUsername") and POSIX_USER_RE.match(str(policy["requiredAdminUsername"])):
@@ -1786,26 +2055,32 @@ def apply_policy(policy: dict, cfg: dict):
     if policy.get("disableShellAccess"):
         actions["shell_access"] = "false"
 
+    # Write BOTH Plasma 6 plugin IDs and Plasma 5 .desktop IDs so every KDE release enforces KCM locks
     kcms = {}
     if policy.get("restrictKcmNetwork"):
+        kcms["kcm_networkmanagement"] = "false"
         kcms["kcm_networkmanagement.desktop"] = "false"
     if policy.get("restrictKcmUsers"):
+        kcms["kcm_users"] = "false"
         kcms["kcm_users.desktop"] = "false"
     if policy.get("restrictKcmBluetooth"):
+        kcms["kcm_bluetooth"] = "false"
         kcms["kcm_bluetooth.desktop"] = "false"
     if policy.get("restrictKcmWallpaper"):
+        kcms["kcm_wallpaper"] = "false"
         kcms["kcm_wallpaper.desktop"] = "false"
 
     kdeglobals = kdeglobals_target_path(cfg)
     update_ini_section(kdeglobals, f"KDE Action Restrictions{suffix}", actions)
     update_ini_section(kdeglobals, f"KDE Control Module Restrictions{suffix}", kcms)
-    notes.append(f"KDE Kiosk: {len(actions)} action(s), {len(kcms)} KCM lock(s)")
+    notes.append(f"KDE Kiosk: {len(actions)} action(s), {len(kcms) // 2} KCM lock(s)")
 
+    # Screen lock policy (actively toggle Autolock true OR false!)
+    ksc = kscreenlockerrc_target_path(cfg)
+    kwrite = which_any("kwriteconfig6", "kwriteconfig5")
     if policy.get("enforceScreenLock", True):
         timeout_min = max(1, min(120, int(policy.get("screenLockTimeoutMinutes") or 5)))
         lock_on_resume = "true" if policy.get("lockOnResume", True) else "false"
-        ksc = kscreenlockerrc_target_path(cfg)
-        kwrite = which_any("kwriteconfig6", "kwriteconfig5")
         if kwrite and not is_system:
             run_cmd([kwrite, "--file", str(ksc), "--group", "Daemon", "--key", "Autolock", "true"])
             run_cmd([kwrite, "--file", str(ksc), "--group", "Daemon", "--key", "Timeout", str(timeout_min)])
@@ -1817,19 +2092,28 @@ def apply_policy(policy: dict, cfg: dict):
                 {"Autolock": "true", "Timeout": str(timeout_min), "LockOnResume": lock_on_resume},
             )
         notes.append(f"Screen lock: {timeout_min}m")
+    else:
+        if kwrite and not is_system:
+            run_cmd([kwrite, "--file", str(ksc), "--group", "Daemon", "--key", "Autolock", "false"])
+        else:
+            update_ini_section(ksc, f"Daemon{suffix}", {"Autolock": "false"})
+        notes.append("Screen lock: off")
 
     qdbus_eval_plasma(f"lockCorona({'true' if policy.get('lockPlasmaWidgets') else 'false'})")
     reconfigure_kde()
 
     wp_url = str(policy.get("wallpaperUrl") or "").strip()
+    state = load_json(STATE_PATH, {})
     if wp_url.startswith("https://"):
-        state = load_json(STATE_PATH, {})
         if state.get("appliedWallpaperUrl") != wp_url or not WALLPAPER_PATH.exists():
             ok, msg = apply_kde_wallpaper(wp_url)
             if ok:
                 state["appliedWallpaperUrl"] = wp_url
                 save_json(STATE_PATH, state)
             notes.append(msg)
+    elif state.get("appliedWallpaperUrl"):
+        state["appliedWallpaperUrl"] = ""
+        save_json(STATE_PATH, state)
 
     fp = which_any("flatpak")
     if fp:
@@ -1837,21 +2121,42 @@ def apply_policy(policy: dict, cfg: dict):
         req_apps = [a for a in (policy.get("requiredFlatpaks") or []) if FLATPAK_ID_RE.match(str(a))]
         blk_apps = [a for a in (policy.get("blockedFlatpaks") or []) if FLATPAK_ID_RE.match(str(a))]
         scope = "--system" if is_system else "--user"
-        for app_id in req_apps:
-            if app_id not in installed:
-                rc, _, _ = run_cmd([fp, "install", scope, "--noninteractive", "-y", "flathub", app_id], timeout=180)
-                if rc == 0:
-                    notes.append(f"Installed {app_id}")
+        alt_scope = "--user" if is_system else "--system"
+
+        if req_apps:
+            # Ensure Flathub remote exists in chosen scope (or fall back to system Flathub on Bazzite)
+            rc_r, out_r, _ = run_cmd([fp, "remotes", scope, "--columns=name"], timeout=8)
+            use_scope = scope
+            if "flathub" not in out_r.splitlines():
+                rc_alt, out_alt, _ = run_cmd([fp, "remotes", alt_scope, "--columns=name"], timeout=8)
+                if rc_alt == 0 and "flathub" in out_alt.splitlines():
+                    use_scope = alt_scope
+                else:
+                    run_cmd([fp, "remote-add", "--if-not-exists", scope, "flathub", "https://flathub.org/repo/flathub.flatpakrepo"], timeout=30)
+            for app_id in req_apps:
+                if app_id not in installed:
+                    rc, _, err = run_cmd([fp, "install", use_scope, "--noninteractive", "-y", "flathub", app_id], timeout=180)
+                    if rc == 0:
+                        notes.append(f"Installed {app_id}")
+                    else:
+                        notes.append(f"Flatpak install {app_id} failed")
+
         for app_id in blk_apps:
             if app_id in installed:
                 rc, _, _ = run_cmd([fp, "uninstall", "--noninteractive", "-y", app_id], timeout=60)
                 if rc == 0:
                     notes.append(f"Removed {app_id}")
+                else:
+                    notes.append(f"Flatpak remove {app_id} failed")
+
         if policy.get("autoUpdateFlatpaks"):
             run_cmd([fp, "update", scope, "--noninteractive", "-y"], timeout=180)
+
         if policy.get("flatpakRestrictHostFs"):
             run_cmd([fp, "override", scope, "--nofilesystem=home"], timeout=10)
             notes.append("Flatpak home restricted")
+        else:
+            run_cmd([fp, "override", scope, "--filesystem=home"], timeout=10)
 
     # Configure native KDE Remote Desktop (KRdp)
     if policy.get("remoteAccessEnabled", True):
@@ -1864,9 +2169,9 @@ def apply_policy(policy: dict, cfg: dict):
     else:
         configure_krdp(policy, cfg, autostart_override=False)
         stop_krdp()
-        notes.append("KRdp disabled")
+        stop_webrtc_worker()
+        notes.append("Remote disabled")
 
-    save_json(POLICY_PATH, policy)
     state = load_json(STATE_PATH, {})
     state["policyAppliedAtIso"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     state["policySyncStatus"] = " · ".join(notes)[:200] or "Synced"
@@ -1929,7 +2234,9 @@ def execute_command(cmd: dict, cfg: dict, policy: dict):
             msgs.append(kmsg)
         return "completed", " · ".join(msgs)
     if ctype == "LOCK_SESSION":
-        rc, _, err = run_cmd(["loginctl", "lock-session"], timeout=5)
+        sid = resolve_active_session_id()
+        args = ["loginctl", "lock-session", sid] if sid else ["loginctl", "lock-session"]
+        rc, _, err = run_cmd(args, timeout=5)
         return ("completed", "Session locked") if rc == 0 else ("failed", err or "loginctl failed")
     if ctype == "REBOOT":
         rc, _, err = run_cmd(["systemctl", "reboot"], timeout=5)
@@ -2037,11 +2344,17 @@ def sync_once(apply_now=True):
     policy = resp.get("policy") or {}
     commands = resp.get("commands") or []
 
-    # Auto-update if server advertises a newer agent versionCode
+    # Auto-update if server advertises a newer agent versionCode, then restart daemon immediately
     latest_code = int(resp.get("latestAgentVersionCode") or 0)
     if policy.get("autoUpdateAgent", True) and latest_code > AGENT_VERSION_CODE:
         ok, upd_msg = perform_self_update(cfg, str(policy.get("agentUpdateUrl") or resp.get("agentUpdateUrl") or ""))
-        if not ok:
+        if ok:
+            if "--daemon" in sys.argv:
+                try:
+                    os.execv(sys.executable, [sys.executable, str(BASE_DIR / "pwx-mdm-agent"), *sys.argv[1:]])
+                except Exception:
+                    pass
+        else:
             state["lastUpdateStatus"] = upd_msg
             save_json(STATE_PATH, state)
 
@@ -2133,8 +2446,8 @@ def main():
             except Exception as exc:
                 print(f"PWX Global daemon sync error: {exc}", file=sys.stderr)
             interval_min = max(1, min(1440, int(load_json(POLICY_PATH, {}).get("pollIntervalMinutes") or cfg.get("pollIntervalMinutes") or 5)))
-            # Poll more briskly (20s) so remote control commands respond quickly
-            time.sleep(min(interval_min * 60, 20))
+            # Poll briskly (<= 8s) so policy saves and WebRTC remote desktop commands apply rapidly
+            time.sleep(min(interval_min * 60, 8))
     if "--sync" in args or not args:
         try:
             res = sync_once(apply_now=True)
@@ -2939,7 +3252,7 @@ fi
 echo ""
 echo "PWX Global MDM v${LINUX_AGENT_VERSION} installed!"
 echo "  Locked Account : $REQUIRED_DISPLAY ($REQUIRED_USER)"
-echo "  Remote Access  : Native KDE Remote Desktop (KRdp / krdpserver)"
+echo "  Remote Access  : Native Wayland WebRTC (PipeWire) + KRdp backup"
 echo "  Auto-Update    : Enabled (SHA-256 verified from server)"
 echo "  Tamper Guard   : Restart=always + pwxadmin-only uninstall/polkit"
 echo "  Console App    : PWX Global MDM (in KDE Application Launcher)"

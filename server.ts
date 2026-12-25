@@ -61,6 +61,7 @@ import {
 } from './server/directDpc.ts';
 import {
   ackLinuxCommand,
+  clearLinuxWebRtcQueues,
   deleteLinuxDevice,
   enqueueLinuxCommand,
   enqueueLinuxRemoteAction,
@@ -1140,6 +1141,9 @@ async function startServer() {
         String(body.type || '') as LinuxCommandType,
         body.payload
       );
+      if (command.type === 'START_REMOTE_CONTROL' && command.payload?.transport !== 'krdp') {
+        clearLinuxWebRtcQueues(uid, command.deviceId);
+      }
       res.json({ ok: true, command });
     } catch (err) {
       res.status(400).json({

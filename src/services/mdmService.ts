@@ -453,6 +453,56 @@ export async function togglePolicyEnabled(
   }
 }
 
+export async function updatePolicy(
+  ownerId: string,
+  actorEmail: string,
+  policy: CompliancePolicy,
+  input: CreatePolicyInput
+): Promise<void> {
+  const name = sanitizeText(input.name, MDM_LIMITS.policyNameMax);
+  const description = sanitizeText(input.description, MDM_LIMITS.policyDescMax);
+  const ruleKey = sanitizeText(input.ruleKey, MDM_LIMITS.ruleKeyMax);
+  const ruleValue = sanitizeText(input.ruleValue, MDM_LIMITS.ruleValueMax);
+
+  if (name.length < MDM_LIMITS.policyNameMin || !description || !ruleKey || !ruleValue) {
+    throw new Error('Policy name, rule key, value, and description are required.');
+  }
+
+  const batch = writeBatch(db);
+  const policyRef = doc(db, 'policies', policy.id);
+  const auditRef = doc(collection(db, 'auditCommands'));
+
+  batch.update(policyRef, {
+    name,
+    category: input.category,
+    platform: input.platform,
+    enforcement: input.enforcement,
+    description,
+    ruleKey,
+    ruleValue,
+    enabled: policy.enabled,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(auditRef, {
+    ownerId,
+    deviceId: '',
+    deviceName: 'Fleet Policy',
+    action: 'Policy Update' satisfies AuditAction,
+    targetLabel: name,
+    actorEmail: sanitizeText(actorEmail, MDM_LIMITS.emailMax),
+    status: 'Completed',
+    notes: sanitizeText(`Updated ${input.platform} ${input.category} policy (${input.enforcement}).`, MDM_LIMITS.notesMax),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `policies/${policy.id}`);
+  }
+}
+
 export async function deletePolicy(policyId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'policies', policyId));

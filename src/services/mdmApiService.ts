@@ -2325,6 +2325,28 @@ export async function sendLinuxWebRtcSignal(
   await parseApiJson<Record<string, unknown>>(res, 'Unable to send WebRTC signal');
 }
 
+export async function sendLinuxWebRtcSignalsBatch(
+  firebaseIdToken: string,
+  deviceId: string,
+  signals: Array<{
+    kind: 'offer' | 'answer' | 'ice' | 'bye';
+    sdp?: string;
+    candidate?: string;
+    sdpMLineIndex?: number;
+  }>
+): Promise<void> {
+  if (signals.length === 0) return;
+  const res = await fetchDpcApi('/api/linux-mdm/webrtc/signal', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ deviceId, signals }),
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to send WebRTC signals');
+}
+
 export async function pollLinuxWebRtcSignals(
   firebaseIdToken: string,
   deviceId: string
@@ -2338,4 +2360,5 @@ export async function pollLinuxWebRtcSignals(
   );
   return Array.isArray(body.signals) ? body.signals : [];
 }
+
 
