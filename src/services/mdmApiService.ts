@@ -2078,9 +2078,10 @@ export async function sendDpcRemoteInput(
 }
 
 export type AvVerdict = 'clean' | 'suspicious' | 'malicious' | 'unknown';
-export type AvProviderSource = 'virustotal' | 'malwarebazaar' | 'local_heuristic';
+export type AvProviderSource = 'koodous' | 'virustotal' | 'malwarebazaar' | 'local_heuristic';
 
 export interface AvProviderStatus {
+  koodousConfigured: boolean;
   virusTotalConfigured: boolean;
   malwareBazaarConfigured: boolean;
   activeProvider: AvProviderSource;

@@ -1411,7 +1411,7 @@ export function enqueueRemoteAction(
 // ============================================================================
 
 export type AvVerdict = 'clean' | 'suspicious' | 'malicious' | 'unknown';
-export type AvProviderSource = 'virustotal' | 'malwarebazaar' | 'local_heuristic';
+export type AvProviderSource = 'koodous' | 'virustotal' | 'malwarebazaar' | 'local_heuristic';
 
 export interface AvAppFinding {
   packageName: string;
@@ -1481,16 +1481,19 @@ function persistAvReports(): void {
 }
 
 export function getAvProviderStatus(): {
+  koodousConfigured: boolean;
   virusTotalConfigured: boolean;
   malwareBazaarConfigured: boolean;
   activeProvider: AvProviderSource;
 } {
+  const koodous = Boolean(process.env.KOODOUS_API_TOKEN?.trim());
   const vt = Boolean(process.env.VIRUSTOTAL_API_KEY?.trim());
   const mb = Boolean(process.env.ABUSECH_AUTH_KEY?.trim());
   return {
+    koodousConfigured: koodous,
     virusTotalConfigured: vt,
     malwareBazaarConfigured: mb,
-    activeProvider: vt ? 'virustotal' : mb ? 'malwarebazaar' : 'local_heuristic',
+    activeProvider: koodous ? 'koodous' : vt ? 'virustotal' : mb ? 'malwarebazaar' : 'local_heuristic',
   };
 }
 
@@ -1519,6 +1522,69 @@ async function lookupHashIntel(
   const cached = avHashCache.get(sha256);
   if (cached && cached.expiresAtMs > Date.now()) {
     return cached.result;
+  }
+
+  const koodousToken = process.env.KOODOUS_API_TOKEN?.trim();
+  if (koodousToken) {
+    try {
+      const kRes = await fetch(`https://developer.koodous.com/apks/${sha256}/`, {
+        headers: {
+          Authorization: `Token ${koodousToken}`,
+          Accept: 'application/json',
+        },
+      });
+      if (kRes.ok) {
+        const kJson = (await kRes.json()) as {
+          is_detected?: boolean;
+          is_trusted?: boolean;
+          is_corrupted?: boolean;
+          rating?: number;
+          tags?: unknown[];
+        };
+        const detected = Boolean(kJson.is_detected);
+        const trusted = Boolean(kJson.is_trusted);
+        const rating = Number.isFinite(Number(kJson.rating)) ? Number(kJson.rating) : 0;
+        const tags = Array.isArray(kJson.tags)
+          ? kJson.tags.map((t) => sanitizeText(t, 32)).filter(Boolean).slice(0, 6)
+          : [];
+        const tagNote = tags.length > 0 ? ` Tags: ${tags.join(', ')}.` : '';
+        const verdict: AvVerdict =
+          detected || rating <= -2
+            ? 'malicious'
+            : rating < 0
+              ? 'suspicious'
+              : 'clean';
+        const result = {
+          verdict,
+          source: 'koodous' as const,
+          maliciousCount: verdict === 'malicious' ? 1 : 0,
+          suspiciousCount: verdict === 'suspicious' ? 1 : 0,
+          totalEngines: 1,
+          detail: trusted
+            ? `Koodous: trusted APK (rating ${rating}).${tagNote}`
+            : detected
+              ? `Koodous: detected as malicious (rating ${rating}).${tagNote}`
+              : rating < 0
+                ? `Koodous: negative community rating (${rating}).${tagNote}`
+                : `Koodous: clean (rating ${rating}).${tagNote}`,
+          reportUrl: `https://koodous.com/apks/${sha256}`,
+        };
+        avHashCache.set(sha256, { expiresAtMs: Date.now() + 24 * 60 * 60 * 1000, result });
+        return result;
+      }
+      if (kRes.status === 404) {
+        const fallback = evaluateHeuristic(
+          installerPackage,
+          riskyPermissions,
+          'koodous',
+          'APK hash not yet indexed on Koodous.'
+        );
+        avHashCache.set(sha256, { expiresAtMs: Date.now() + 6 * 60 * 60 * 1000, result: fallback });
+        return fallback;
+      }
+    } catch {
+      // Fall through to VirusTotal / MalwareBazaar / heuristic
+    }
   }
 
   const vtKey = process.env.VIRUSTOTAL_API_KEY?.trim();
@@ -1726,10 +1792,12 @@ export async function processAvScanSubmission(
           .slice(0, 20)
       : [];
 
-    // Cap live external lookups per request to stay responsive and respect free API rate limits
+    // Cap live external lookups per request to stay responsive and respect API rate limits
+    const hasExternalProvider =
+      status.koodousConfigured || status.virusTotalConfigured || status.malwareBazaarConfigured;
+    const batchCap = status.koodousConfigured ? 40 : 12;
     const allowExternal =
-      (status.virusTotalConfigured || status.malwareBazaarConfigured) &&
-      (avHashCache.has(sha256) || externalLookups < 12);
+      hasExternalProvider && (avHashCache.has(sha256) || externalLookups < batchCap);
     if (allowExternal && !avHashCache.has(sha256)) {
       externalLookups += 1;
     }
@@ -1740,9 +1808,9 @@ export async function processAvScanSubmission(
           installerPackage,
           riskyPermissions,
           'local_heuristic',
-          status.virusTotalConfigured || status.malwareBazaarConfigured
+          hasExternalProvider
             ? 'Queued for external hash check on next cycle.'
-            : 'Heuristic check (configure VIRUSTOTAL_API_KEY on server for full engine lookup).'
+            : 'Heuristic check (configure KOODOUS_API_TOKEN or VIRUSTOTAL_API_KEY on server for threat lookup).'
         );
 
     findingsMap.set(packageName, {

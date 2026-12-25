@@ -348,6 +348,7 @@ export function DirectAndroidMdmPanel({
   const [remoteDevice, setRemoteDevice] = useState<MdmCheckinRecord | null>(null);
   const [avReports, setAvReports] = useState<AvDeviceReport[]>([]);
   const [avProviderStatus, setAvProviderStatus] = useState<AvProviderStatus>({
+    koodousConfigured: false,
     virusTotalConfigured: false,
     malwareBazaarConfigured: false,
     activeProvider: 'local_heuristic',
@@ -2737,11 +2738,13 @@ export function DirectAndroidMdmPanel({
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Engine:{' '}
                 <span className="font-semibold text-slate-700">
-                  {avProviderStatus.activeProvider === 'virustotal'
-                    ? 'VirusTotal API v3'
-                    : avProviderStatus.activeProvider === 'malwarebazaar'
-                      ? 'MalwareBazaar (abuse.ch)'
-                      : 'Local Heuristic (add VIRUSTOTAL_API_KEY secret on server for full multi-engine lookup)'}
+                  {avProviderStatus.activeProvider === 'koodous'
+                    ? 'Koodous (Android APK Threat Intel)'
+                    : avProviderStatus.activeProvider === 'virustotal'
+                      ? 'VirusTotal API v3'
+                      : avProviderStatus.activeProvider === 'malwarebazaar'
+                        ? 'MalwareBazaar (abuse.ch)'
+                        : 'Local Heuristic (add KOODOUS_API_TOKEN secret in Cloudflare for Android APK lookup)'}
                 </span>{' '}
                 · Silent scans report only here with no notifications on Android devices.
               </p>

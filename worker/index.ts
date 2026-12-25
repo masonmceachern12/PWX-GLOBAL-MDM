@@ -31,6 +31,7 @@ export interface Env {
   GITHUB_TOKEN?: string;
   AURORA_EMAIL?: string;
   AURORA_AAS_TOKEN?: string;
+  KOODOUS_API_TOKEN?: string;
   VIRUSTOTAL_API_KEY?: string;
   ABUSECH_AUTH_KEY?: string;
 }
@@ -1667,14 +1668,23 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       });
     }
 
-    // ---- Silent Background Antivirus API (VirusTotal v3 / MalwareBazaar / Heuristic) ----
+    // ---- Silent Background Antivirus API (Koodous / VirusTotal v3 / MalwareBazaar / Heuristic) ----
     const getAvStatusObj = () => {
+      const koodous = Boolean(env.KOODOUS_API_TOKEN?.trim());
       const vt = Boolean(env.VIRUSTOTAL_API_KEY?.trim());
       const mb = Boolean(env.ABUSECH_AUTH_KEY?.trim());
       return {
+        koodousConfigured: koodous,
         virusTotalConfigured: vt,
         malwareBazaarConfigured: mb,
-        activeProvider: (vt ? 'virustotal' : mb ? 'malwarebazaar' : 'local_heuristic') as
+        activeProvider: (koodous
+          ? 'koodous'
+          : vt
+            ? 'virustotal'
+            : mb
+              ? 'malwarebazaar'
+              : 'local_heuristic') as
+          | 'koodous'
           | 'virustotal'
           | 'malwarebazaar'
           | 'local_heuristic',
@@ -1737,7 +1747,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const evalHeuristic = (
         installerPackage: string,
         riskyPermissions: string[],
-        source: 'virustotal' | 'malwarebazaar' | 'local_heuristic',
+        source: 'koodous' | 'virustotal' | 'malwarebazaar' | 'local_heuristic',
         baseNote: string
       ) => {
         const isSideloaded = !installerPackage || !trustedInstallers.has(installerPackage);
@@ -1791,6 +1801,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         }
       }
 
+      const koodousToken = env.KOODOUS_API_TOKEN?.trim() || '';
       const vtKey = env.VIRUSTOTAL_API_KEY?.trim() || '';
       const mbKey = env.ABUSECH_AUTH_KEY?.trim() || '';
       let externalLookups = 0;
@@ -1813,7 +1824,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
         let intel: {
           verdict: 'clean' | 'suspicious' | 'malicious' | 'unknown';
-          source: 'virustotal' | 'malwarebazaar' | 'local_heuristic';
+          source: 'koodous' | 'virustotal' | 'malwarebazaar' | 'local_heuristic';
           maliciousCount: number;
           suspiciousCount: number;
           totalEngines: number;
@@ -1821,13 +1832,71 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           reportUrl: string;
         } | null = null;
 
-        if (vtKey || mbKey) {
+        if (koodousToken || vtKey || mbKey) {
           const cached = await kvReadJson<typeof intel>(kv, kAvHashCache(sha256), null);
           if (cached) {
             intel = cached;
-          } else if (externalLookups < 10) {
+          } else if (externalLookups < (koodousToken ? 40 : 10)) {
             externalLookups += 1;
-            if (vtKey) {
+            if (koodousToken) {
+              try {
+                const kRes = await fetch(`https://developer.koodous.com/apks/${sha256}/`, {
+                  headers: {
+                    Authorization: `Token ${koodousToken}`,
+                    Accept: 'application/json',
+                  },
+                });
+                if (kRes.ok) {
+                  const kJson = (await kRes.json()) as {
+                    is_detected?: boolean;
+                    is_trusted?: boolean;
+                    is_corrupted?: boolean;
+                    rating?: number;
+                    tags?: unknown[];
+                  };
+                  const detected = Boolean(kJson.is_detected);
+                  const trusted = Boolean(kJson.is_trusted);
+                  const rating = Number.isFinite(Number(kJson.rating)) ? Number(kJson.rating) : 0;
+                  const tags = Array.isArray(kJson.tags)
+                    ? kJson.tags.map((t) => sanitizeText(t, 32)).filter(Boolean).slice(0, 6)
+                    : [];
+                  const tagNote = tags.length > 0 ? ` Tags: ${tags.join(', ')}.` : '';
+                  const verdict: 'clean' | 'suspicious' | 'malicious' =
+                    detected || rating <= -2
+                      ? 'malicious'
+                      : rating < 0
+                        ? 'suspicious'
+                        : 'clean';
+                  intel = {
+                    verdict,
+                    source: 'koodous',
+                    maliciousCount: verdict === 'malicious' ? 1 : 0,
+                    suspiciousCount: verdict === 'suspicious' ? 1 : 0,
+                    totalEngines: 1,
+                    detail: trusted
+                      ? `Koodous: trusted APK (rating ${rating}).${tagNote}`
+                      : detected
+                        ? `Koodous: detected as malicious (rating ${rating}).${tagNote}`
+                        : rating < 0
+                          ? `Koodous: negative community rating (${rating}).${tagNote}`
+                          : `Koodous: clean (rating ${rating}).${tagNote}`,
+                    reportUrl: `https://koodous.com/apks/${sha256}`,
+                  };
+                  await kv.put(kAvHashCache(sha256), JSON.stringify(intel), { expirationTtl: 86400 });
+                } else if (kRes.status === 404) {
+                  intel = evalHeuristic(
+                    installerPackage,
+                    riskyPermissions,
+                    'koodous',
+                    'APK hash not yet indexed on Koodous.'
+                  );
+                  await kv.put(kAvHashCache(sha256), JSON.stringify(intel), { expirationTtl: 21600 });
+                }
+              } catch {
+                // Fall through to VirusTotal / MalwareBazaar / heuristic
+              }
+            }
+            if (!intel && vtKey) {
               try {
                 const vtRes = await fetch(`https://www.virustotal.com/api/v3/files/${sha256}`, {
                   headers: { 'x-apikey': vtKey, Accept: 'application/json' },
@@ -1902,9 +1971,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             installerPackage,
             riskyPermissions,
             'local_heuristic',
-            vtKey || mbKey
+            koodousToken || vtKey || mbKey
               ? 'Queued for external hash check on next cycle.'
-              : 'Heuristic check (configure VIRUSTOTAL_API_KEY secret for full engine lookup).'
+              : 'Heuristic check (configure KOODOUS_API_TOKEN or VIRUSTOTAL_API_KEY secret for full engine lookup).'
           );
         }
 
