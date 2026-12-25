@@ -13,6 +13,30 @@
  *   - `MDM_CHECKIN_SECRET` (optional >=16 char HMAC secret; auto-generated & saved in KV if omitted)
  */
 
+import {
+  ALLOWED_LINUX_COMMANDS,
+  buildLinuxAgentBundle,
+  buildLinuxBinInstaller,
+  defaultLinuxMdmPolicy,
+  LINUX_AGENT_VERSION,
+  LINUX_AGENT_VERSION_CODE,
+  sanitizeLinuxCommandPayload,
+  sanitizeLinuxDeviceId,
+  sanitizeLinuxDeviceRecord,
+  sanitizeLinuxMdmPolicy,
+  sanitizeLinuxRemoteAction,
+  sanitizeLinuxRemoteFrame,
+  sanitizeLinuxText,
+  sanitizeLinuxWebRtcSignal,
+  type LinuxCommand,
+  type LinuxCommandType,
+  type LinuxDeviceRecord,
+  type LinuxMdmPolicy,
+  type LinuxRemoteAction,
+  type LinuxRemoteFrame,
+  type LinuxWebRtcSignal,
+} from '../shared/linuxMdmShared';
+
 interface KVNamespaceLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
@@ -1125,6 +1149,13 @@ const kRemoteFrame = (ownerId: string, deviceId: string) => `dpc:remote:frame:${
 const kRemoteActions = (ownerId: string, deviceId: string) => `dpc:remote:actions:${ownerId}:${deviceId}`;
 const kAvReports = (ownerId: string) => `dpc:av:reports:${ownerId}`;
 const kAvHashCache = (sha256: string) => `dpc:av:hash:${sha256}`;
+const kLinuxPolicy = (ownerId: string) => `linux:policy:${ownerId}`;
+const kLinuxDevices = (ownerId: string) => `linux:devices:${ownerId}`;
+const kLinuxCommands = (ownerId: string) => `linux:commands:${ownerId}`;
+const kLinuxRemoteFrame = (ownerId: string, deviceId: string) => `linux:remote:frame:${ownerId}:${deviceId}`;
+const kLinuxRemoteActions = (ownerId: string, deviceId: string) => `linux:remote:actions:${ownerId}:${deviceId}`;
+const kLinuxWebRtcSignals = (ownerId: string, deviceId: string, role: 'admin' | 'agent') =>
+  `linux:webrtc:${ownerId}:${deviceId}:${role}`;
 
 function detectImageMimeType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
   if (bytes.length < 12) return null;
@@ -1360,6 +1391,271 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           'Cache-Control': 'no-store',
         },
       });
+    }
+
+    // ---- Linux, KDE Plasma 6 & Bazzite MDM ----
+    if (path === '/api/linux-mdm/policy' && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const stored = await kvReadJson<LinuxMdmPolicy | null>(kv, kLinuxPolicy(uid), null);
+      return jsonResponse({ policy: stored || defaultLinuxMdmPolicy(uid) });
+    }
+
+    if (path === '/api/linux-mdm/policy' && method === 'PUT') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const policy = sanitizeLinuxMdmPolicy(uid, body);
+      await kv.put(kLinuxPolicy(uid), JSON.stringify(policy));
+      return jsonResponse({ ok: true, policy });
+    }
+
+    if (path === '/api/linux-mdm/devices' && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const map = await kvReadJson<Record<string, LinuxDeviceRecord>>(kv, kLinuxDevices(uid), {});
+      const devices = Object.values(map).sort((a, b) =>
+        b.lastCheckInIso.localeCompare(a.lastCheckInIso)
+      );
+      return jsonResponse({ devices });
+    }
+
+    const linuxDeleteMatch = path.match(/^\/api\/linux-mdm\/devices\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (linuxDeleteMatch && method === 'DELETE') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const cleanId = sanitizeLinuxDeviceId(linuxDeleteMatch[1]);
+      const map = await kvReadJson<Record<string, LinuxDeviceRecord>>(kv, kLinuxDevices(uid), {});
+      const existed = Boolean(cleanId && map[cleanId]);
+      if (existed) {
+        delete map[cleanId];
+        await kv.put(kLinuxDevices(uid), JSON.stringify(map));
+      }
+      return jsonResponse({ ok: existed });
+    }
+
+    if (path === '/api/linux-mdm/commands' && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const cmds = await kvReadJson<LinuxCommand[]>(kv, kLinuxCommands(uid), []);
+      return jsonResponse({ commands: cmds.slice(-60).reverse() });
+    }
+
+    if (path === '/api/linux-mdm/command' && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const body = await readJsonBody<{
+        deviceId?: unknown;
+        type?: unknown;
+        payload?: unknown;
+      }>(request);
+      const cleanDevice = sanitizeLinuxDeviceId(body.deviceId);
+      const type = String(body.type || '') as LinuxCommandType;
+      if (!cleanDevice || cleanDevice.length < 3) {
+        return jsonResponse({ error: 'Valid deviceId is required.' }, 400);
+      }
+      if (!ALLOWED_LINUX_COMMANDS.has(type)) {
+        return jsonResponse({ error: 'Unsupported Linux command type.' }, 400);
+      }
+      const payload = sanitizeLinuxCommandPayload(type, body.payload);
+      const cmd: LinuxCommand = {
+        id: crypto.randomUUID(),
+        ownerId: uid,
+        deviceId: cleanDevice,
+        type,
+        ...(payload ? { payload } : {}),
+        status: 'queued',
+        createdAtIso: new Date().toISOString(),
+      };
+      const cmds = await kvReadJson<LinuxCommand[]>(kv, kLinuxCommands(uid), []);
+      cmds.push(cmd);
+      await kv.put(kLinuxCommands(uid), JSON.stringify(cmds.slice(-300)));
+      return jsonResponse({ ok: true, command: cmd });
+    }
+
+    if (path === '/api/linux-mdm/installer' && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const stored = await kvReadJson<LinuxMdmPolicy | null>(kv, kLinuxPolicy(uid), null);
+      const policy = stored || defaultLinuxMdmPolicy(uid);
+      const checkinToken = await mintMdmCheckinToken(env, uid);
+      const binContent = buildLinuxBinInstaller({
+        serverOrigin: origin,
+        checkinToken,
+        orgName: policy.orgName,
+        pollIntervalMinutes: policy.pollIntervalMinutes,
+        requiredAdminUsername: policy.requiredAdminUsername,
+        requiredAdminDisplayName: policy.requiredAdminDisplayName,
+        restrictToAdminAccount: policy.restrictToAdminAccount,
+        preventNonAdminStop: policy.preventNonAdminStop,
+      });
+      return new Response(binContent, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="pwx-global-mdm-linux.bin"',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (path === '/api/linux-mdm/agent/sync' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const record = sanitizeLinuxDeviceRecord(ownerId, body, reqIp);
+      const [map, storedPolicy, cmds] = await Promise.all([
+        kvReadJson<Record<string, LinuxDeviceRecord>>(kv, kLinuxDevices(ownerId), {}),
+        kvReadJson<LinuxMdmPolicy | null>(kv, kLinuxPolicy(ownerId), null),
+        kvReadJson<LinuxCommand[]>(kv, kLinuxCommands(ownerId), []),
+      ]);
+      map[record.deviceId] = record;
+      const now = new Date().toISOString();
+      const delivered: LinuxCommand[] = [];
+      let dirty = false;
+      for (const cmd of cmds) {
+        if (cmd.ownerId === ownerId && cmd.deviceId === record.deviceId && cmd.status === 'queued') {
+          cmd.status = 'delivered';
+          cmd.deliveredAtIso = now;
+          delivered.push({ ...cmd });
+          dirty = true;
+        }
+      }
+      await Promise.all([
+        kv.put(kLinuxDevices(ownerId), JSON.stringify(map)),
+        dirty ? kv.put(kLinuxCommands(ownerId), JSON.stringify(cmds.slice(-300))) : Promise.resolve(),
+      ]);
+      return jsonResponse({
+        ok: true,
+        record,
+        policy: storedPolicy || defaultLinuxMdmPolicy(ownerId),
+        commands: delivered,
+        latestAgentVersion: LINUX_AGENT_VERSION,
+        latestAgentVersionCode: LINUX_AGENT_VERSION_CODE,
+        agentUpdateUrl: `${origin}/api/linux-mdm/agent/bundle`,
+      });
+    }
+
+    if (path === '/api/linux-mdm/agent/bundle' && method === 'GET') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const bundle = await buildLinuxAgentBundle();
+      return new Response(JSON.stringify(bundle), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (path === '/api/linux-mdm/remote/frame' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const { deviceId, frame } = sanitizeLinuxRemoteFrame(body);
+      await kv.put(kLinuxRemoteFrame(ownerId, deviceId), JSON.stringify(frame), { expirationTtl: 60 });
+      const pending = await kvReadJson<LinuxRemoteAction[]>(kv, kLinuxRemoteActions(ownerId, deviceId), []);
+      if (pending.length > 0) {
+        await kv.delete(kLinuxRemoteActions(ownerId, deviceId));
+      }
+      return jsonResponse({ ok: true, actions: pending.slice(0, 20) });
+    }
+
+    const linuxFrameGet = path.match(/^\/api\/linux-mdm\/remote\/frame\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (linuxFrameGet && method === 'GET') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const cleanId = sanitizeLinuxDeviceId(linuxFrameGet[1]);
+      const frame = await kvReadJson<LinuxRemoteFrame | null>(kv, kLinuxRemoteFrame(uid, cleanId), null);
+      const active = Boolean(frame && Date.now() - frame.updatedAtMs <= 15_000);
+      return jsonResponse({ active, frame: active ? frame : null });
+    }
+
+    const linuxInputPost = path.match(/^\/api\/linux-mdm\/remote\/input\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (linuxInputPost && method === 'POST') {
+      const { uid } = await requireFirebaseUser(request, env);
+      const kv = requireKv(env);
+      const cleanId = sanitizeLinuxDeviceId(linuxInputPost[1]);
+      if (!cleanId) return jsonResponse({ error: 'Valid deviceId is required.' }, 400);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const action = sanitizeLinuxRemoteAction(body);
+      const existing = await kvReadJson<LinuxRemoteAction[]>(kv, kLinuxRemoteActions(uid, cleanId), []);
+      existing.push(action);
+      await kv.put(kLinuxRemoteActions(uid, cleanId), JSON.stringify(existing.slice(-20)), { expirationTtl: 60 });
+      if (action.type === 'stop') {
+        await kv.delete(kLinuxRemoteFrame(uid, cleanId));
+      }
+      return jsonResponse({ ok: true, queued: existing.length });
+    }
+
+    if (path === '/api/linux-mdm/webrtc/signal' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing authentication token.' }, 401);
+      const kv = requireKv(env);
+      const body = await readJsonBody<Record<string, unknown>>(request);
+      const checkinOwner = await verifyMdmCheckinToken(env, token);
+      const from: 'admin' | 'agent' = checkinOwner ? 'agent' : 'admin';
+      const ownerId = checkinOwner || (await requireFirebaseUser(request, env)).uid;
+      const { deviceId, signal } = sanitizeLinuxWebRtcSignal(body, from);
+      const target: 'admin' | 'agent' = from === 'admin' ? 'agent' : 'admin';
+      const targetKey = kLinuxWebRtcSignals(ownerId, deviceId, target);
+      const cutoff = Date.now() - 90_000;
+      const queue = (await kvReadJson<LinuxWebRtcSignal[]>(kv, targetKey, [])).filter((s) => s.ts >= cutoff);
+      queue.push(signal);
+      await kv.put(targetKey, JSON.stringify(queue.slice(-120)), { expirationTtl: 120 });
+      if (signal.kind === 'bye') {
+        await kv.delete(kLinuxWebRtcSignals(ownerId, deviceId, from));
+      }
+      return jsonResponse({ ok: true, id: signal.id });
+    }
+
+    const linuxWebRtcGet = path.match(/^\/api\/linux-mdm\/webrtc\/signal\/([a-zA-Z0-9._:-]{1,96})$/);
+    if (linuxWebRtcGet && method === 'GET') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing authentication token.' }, 401);
+      const kv = requireKv(env);
+      const cleanId = sanitizeLinuxDeviceId(linuxWebRtcGet[1]);
+      if (!cleanId) return jsonResponse({ ok: true, signals: [] });
+      const checkinOwner = await verifyMdmCheckinToken(env, token);
+      const role: 'admin' | 'agent' = checkinOwner ? 'agent' : 'admin';
+      const ownerId = checkinOwner || (await requireFirebaseUser(request, env)).uid;
+      const key = kLinuxWebRtcSignals(ownerId, cleanId, role);
+      const cutoff = Date.now() - 90_000;
+      const queue = (await kvReadJson<LinuxWebRtcSignal[]>(kv, key, [])).filter((s) => s.ts >= cutoff);
+      if (queue.length > 0) await kv.delete(key);
+      return jsonResponse({ ok: true, signals: queue });
+    }
+
+    if (path === '/api/linux-mdm/agent/ack' && method === 'POST') {
+      const token = extractBearer(request);
+      if (!token) return jsonResponse({ error: 'Missing check-in Bearer token.' }, 401);
+      const ownerId = await verifyMdmCheckinToken(env, token);
+      if (!ownerId) return jsonResponse({ error: 'Invalid check-in token.' }, 403);
+      const kv = requireKv(env);
+      const body = await readJsonBody<{
+        commandId?: unknown;
+        status?: unknown;
+        resultMessage?: unknown;
+      }>(request);
+      const cmdId = String(body.commandId || '');
+      const cmds = await kvReadJson<LinuxCommand[]>(kv, kLinuxCommands(ownerId), []);
+      const target = cmds.find((c) => c.ownerId === ownerId && c.id === cmdId);
+      if (target) {
+        target.status = body.status === 'completed' ? 'completed' : 'failed';
+        target.resultMessage = sanitizeLinuxText(body.resultMessage, 240);
+        target.completedAtIso = new Date().toISOString();
+        await kv.put(kLinuxCommands(ownerId), JSON.stringify(cmds.slice(-300)));
+      }
+      return jsonResponse({ ok: Boolean(target) });
     }
 
     // ---- Direct Android DPC Policy ----

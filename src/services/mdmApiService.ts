@@ -2142,3 +2142,200 @@ export async function deleteDpcAvReport(
   });
   await parseApiJson<Record<string, unknown>>(res, 'Unable to clear antivirus report');
 }
+
+// ============================================================================
+// Linux, KDE Plasma 6 & Bazzite MDM API Client
+// ============================================================================
+
+export type {
+  LinuxCommand,
+  LinuxCommandType,
+  LinuxDeviceRecord,
+  LinuxMdmPolicy,
+  LinuxRemoteActionType,
+  LinuxRemoteFrame,
+  LinuxWebRtcSignal,
+} from '../../shared/linuxMdmShared';
+
+import type {
+  LinuxCommand,
+  LinuxCommandType,
+  LinuxDeviceRecord,
+  LinuxMdmPolicy,
+  LinuxRemoteActionType,
+  LinuxRemoteFrame,
+  LinuxWebRtcSignal,
+} from '../../shared/linuxMdmShared';
+
+export async function fetchLinuxMdmPolicy(firebaseIdToken: string): Promise<LinuxMdmPolicy> {
+  const res = await fetchDpcApi('/api/linux-mdm/policy', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = await parseApiJson<{ policy: LinuxMdmPolicy }>(res, 'Unable to load Linux policy');
+  return body.policy;
+}
+
+export async function saveLinuxMdmPolicy(
+  firebaseIdToken: string,
+  policy: Partial<LinuxMdmPolicy>
+): Promise<LinuxMdmPolicy> {
+  const res = await fetchDpcApi('/api/linux-mdm/policy', {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(policy),
+  });
+  const body = await parseApiJson<{ policy: LinuxMdmPolicy }>(res, 'Unable to save Linux policy');
+  return body.policy;
+}
+
+export async function fetchLinuxDevices(firebaseIdToken: string): Promise<LinuxDeviceRecord[]> {
+  const res = await fetchDpcApi('/api/linux-mdm/devices', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = await parseApiJson<{ devices?: LinuxDeviceRecord[] }>(
+    res,
+    'Unable to load Linux devices'
+  );
+  return Array.isArray(body.devices) ? body.devices : [];
+}
+
+export async function deleteLinuxDevice(
+  firebaseIdToken: string,
+  deviceId: string
+): Promise<void> {
+  const res = await fetchDpcApi(`/api/linux-mdm/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  await parseApiJson<{ ok: boolean }>(res, 'Unable to remove Linux device');
+}
+
+export async function fetchLinuxCommands(firebaseIdToken: string): Promise<LinuxCommand[]> {
+  const res = await fetchDpcApi('/api/linux-mdm/commands', {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = await parseApiJson<{ commands?: LinuxCommand[] }>(
+    res,
+    'Unable to load Linux commands'
+  );
+  return Array.isArray(body.commands) ? body.commands : [];
+}
+
+export async function enqueueLinuxCommand(
+  firebaseIdToken: string,
+  deviceId: string,
+  type: LinuxCommandType,
+  payload?: Record<string, unknown>
+): Promise<LinuxCommand> {
+  const res = await fetchDpcApi('/api/linux-mdm/command', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ deviceId, type, payload }),
+  });
+  const body = await parseApiJson<{ command: LinuxCommand }>(res, 'Unable to queue Linux command');
+  return body.command;
+}
+
+export async function downloadLinuxBinInstaller(
+  firebaseIdToken: string,
+  serverOrigin: string
+): Promise<Blob> {
+  const res = await fetchDpcApi('/api/linux-mdm/installer', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ serverOrigin }),
+  });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new StaticHostError(
+      'Static host detected: Linux installer endpoint returned HTML instead of a .bin package.'
+    );
+  }
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || `Linux installer build failed (HTTP ${res.status}).`);
+  }
+  return res.blob();
+}
+
+export async function fetchLinuxRemoteFrame(
+  firebaseIdToken: string,
+  deviceId: string
+): Promise<{ active: boolean; frame: LinuxRemoteFrame | null }> {
+  const res = await fetchDpcApi(`/api/linux-mdm/remote/frame/${encodeURIComponent(deviceId)}`, {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  return parseApiJson<{ active: boolean; frame: LinuxRemoteFrame | null }>(
+    res,
+    'Unable to read Linux remote frame'
+  );
+}
+
+export async function sendLinuxRemoteInput(
+  firebaseIdToken: string,
+  deviceId: string,
+  action: {
+    type: LinuxRemoteActionType;
+    x?: number;
+    y?: number;
+    x2?: number;
+    y2?: number;
+    key?: string;
+    text?: string;
+  }
+): Promise<void> {
+  const res = await fetchDpcApi(`/api/linux-mdm/remote/input/${encodeURIComponent(deviceId)}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(action),
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to send Linux remote input');
+}
+
+export async function sendLinuxWebRtcSignal(
+  firebaseIdToken: string,
+  payload: {
+    deviceId: string;
+    kind: 'offer' | 'answer' | 'ice' | 'bye';
+    sdp?: string;
+    candidate?: string;
+    sdpMLineIndex?: number;
+  }
+): Promise<void> {
+  const res = await fetchDpcApi('/api/linux-mdm/webrtc/signal', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  await parseApiJson<Record<string, unknown>>(res, 'Unable to send WebRTC signal');
+}
+
+export async function pollLinuxWebRtcSignals(
+  firebaseIdToken: string,
+  deviceId: string
+): Promise<LinuxWebRtcSignal[]> {
+  const res = await fetchDpcApi(`/api/linux-mdm/webrtc/signal/${encodeURIComponent(deviceId)}`, {
+    headers: { Authorization: `Bearer ${firebaseIdToken}` },
+  });
+  const body = await parseApiJson<{ signals?: LinuxWebRtcSignal[] }>(
+    res,
+    'Unable to poll WebRTC signals'
+  );
+  return Array.isArray(body.signals) ? body.signals : [];
+}
+

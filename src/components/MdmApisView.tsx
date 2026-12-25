@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Laptop,
   Lock,
   Monitor,
   QrCode,
@@ -53,8 +54,9 @@ import {
   type ManagedPlayTargetBucket,
 } from './ManagedPlayIframeModal';
 import { DirectAndroidMdmPanel } from './DirectAndroidMdmPanel';
+import { LinuxMdmPanel } from './LinuxMdmPanel';
 
-type ApiTab = 'direct-android' | 'android' | 'apple' | 'windows' | 'checkin';
+type ApiTab = 'direct-android' | 'android' | 'apple' | 'windows' | 'linux' | 'checkin';
 
 const ANDROID_ENABLE_URL = `https://console.cloud.google.com/apis/library/androidmanagement.googleapis.com?project=${firebaseConfig.projectId}`;
 const ENTERPRISE_STORAGE_KEY = 'pwx_android_mdm_enterprise';
@@ -633,6 +635,7 @@ export function MdmApisView() {
             { id: 'direct-android', label: 'Direct Android MDM (No Quota)', icon: QrCode },
             { id: 'apple', label: 'Apple iOS / macOS Profile', icon: ShieldCheck },
             { id: 'windows', label: 'Windows & Enrolled Agents', icon: Monitor },
+            { id: 'linux', label: 'Linux & KDE / Bazzite', icon: Laptop },
             { id: 'checkin', label: 'Check-In REST API', icon: Terminal },
           ] as const
         ).map((item) => {
@@ -663,6 +666,11 @@ export function MdmApisView() {
       {tab === 'direct-android' && (
         <DirectAndroidMdmPanel onOpenGooglePlay={() => setTab('android')} />
       )}
+
+      {/* =================================================================== */}
+      {/* TAB: LINUX, KDE PLASMA 6 & BAZZITE MDM                              */}
+      {/* =================================================================== */}
+      {tab === 'linux' && <LinuxMdmPanel />}
 
       {/* =================================================================== */}
       {/* TAB 1: REAL GOOGLE ANDROID MANAGEMENT API                           */}

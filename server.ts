@@ -59,6 +59,28 @@ import {
   verifyDpcApkUploadToken,
   type DirectDpcCommandType,
 } from './server/directDpc.ts';
+import {
+  ackLinuxCommand,
+  deleteLinuxDevice,
+  enqueueLinuxCommand,
+  enqueueLinuxRemoteAction,
+  generateOwnerLinuxBinInstaller,
+  getActiveLinuxRemoteFrame,
+  getLinuxMdmPolicy,
+  listLinuxCommands,
+  listLinuxDevices,
+  popLinuxWebRtcSignals,
+  pushLinuxWebRtcSignal,
+  recordLinuxDeviceSync,
+  saveLinuxMdmPolicy,
+  storeLinuxRemoteFrameAndPopActions,
+} from './server/linuxMdm.ts';
+import {
+  buildLinuxAgentBundle,
+  LINUX_AGENT_VERSION,
+  LINUX_AGENT_VERSION_CODE,
+  type LinuxCommandType,
+} from './shared/linuxMdmShared.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,7 +152,7 @@ function resolveRequestOrigin(req: Request, requestedOrigin?: string): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(['/api/mdm/dpc/remote/frame', '/api/mdm/dpc/av/scan'], express.json({ limit: '512kb' }));
+  app.use(['/api/mdm/dpc/remote/frame', '/api/mdm/dpc/av/scan', '/api/linux-mdm/remote/frame'], express.json({ limit: '512kb' }));
   app.use(express.json({ limit: '64kb' }));
 
   const allowedMdmOrigins = new Set<string>(
@@ -143,7 +165,7 @@ async function startServer() {
     ].filter(Boolean)
   );
 
-  app.use(['/api/mdm', '/api/windows-mdm'], (req: Request, res: Response, next) => {
+  app.use(['/api/mdm', '/api/windows-mdm', '/api/linux-mdm'], (req: Request, res: Response, next) => {
     const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
     if (reqOrigin && allowedMdmOrigins.has(reqOrigin)) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
@@ -1011,6 +1033,344 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : 'Unable to generate Windows script.';
       res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
     }
+  });
+
+  // =========================================================================
+  // Linux, KDE Plasma 6 & Bazzite MDM (Self-Extracting .bin Installer + API)
+  // =========================================================================
+
+  app.get('/api/linux-mdm/policy', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ policy: getLinuxMdmPolicy(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load Linux policy.',
+      });
+    }
+  });
+
+  app.put('/api/linux-mdm/policy', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const saved = saveLinuxMdmPolicy(uid, (req.body || {}) as Record<string, unknown>);
+      res.json({ ok: true, policy: saved });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save Linux policy.',
+      });
+    }
+  });
+
+  app.get('/api/linux-mdm/devices', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ devices: listLinuxDevices(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to list Linux devices.',
+      });
+    }
+  });
+
+  app.delete('/api/linux-mdm/devices/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const ok = deleteLinuxDevice(uid, String(req.params.deviceId || ''));
+      res.json({ ok });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to remove Linux device.',
+      });
+    }
+  });
+
+  app.get('/api/linux-mdm/commands', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      res.json({ commands: listLinuxCommands(uid) });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to load Linux commands.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/command', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as {
+        deviceId?: unknown;
+        type?: unknown;
+        payload?: unknown;
+      };
+      const command = enqueueLinuxCommand(
+        uid,
+        String(body.deviceId || ''),
+        String(body.type || '') as LinuxCommandType,
+        body.payload
+      );
+      res.json({ ok: true, command });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to queue Linux command.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/installer', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const body = (req.body || {}) as { serverOrigin?: unknown };
+      const origin = resolveRequestOrigin(
+        req,
+        typeof body.serverOrigin === 'string' ? body.serverOrigin : undefined
+      );
+      const checkinToken = mintMdmCheckinToken(uid);
+      const binContent = generateOwnerLinuxBinInstaller({
+        ownerId: uid,
+        serverOrigin: origin,
+        checkinToken,
+      });
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment; filename="pwx-global-mdm-linux.bin"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(binContent);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to build Linux .bin installer.';
+      res.status(msg.includes('Invalid server origin') ? 400 : 401).json({ error: msg });
+    }
+  });
+
+  app.post('/api/linux-mdm/agent/sync', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const result = recordLinuxDeviceSync(
+        ownerId,
+        (req.body || {}) as Record<string, unknown>,
+        req.ip || '—'
+      );
+      const origin = resolveRequestOrigin(req);
+      res.json({
+        ok: true,
+        ...result,
+        latestAgentVersion: LINUX_AGENT_VERSION,
+        latestAgentVersionCode: LINUX_AGENT_VERSION_CODE,
+        agentUpdateUrl: `${origin}/api/linux-mdm/agent/bundle`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid Linux sync payload.',
+      });
+    }
+  });
+
+  app.get('/api/linux-mdm/agent/bundle', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const bundle = await buildLinuxAgentBundle();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(bundle);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to build Linux update bundle.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/remote/frame', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    try {
+      const actions = storeLinuxRemoteFrameAndPopActions(
+        ownerId,
+        (req.body || {}) as Record<string, unknown>
+      );
+      res.json({ ok: true, actions });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid remote frame payload.',
+      });
+    }
+  });
+
+  app.get('/api/linux-mdm/remote/frame/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const frame = getActiveLinuxRemoteFrame(uid, String(req.params.deviceId || ''));
+      res.json({ active: Boolean(frame), frame });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to read Linux remote frame.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/remote/input/:deviceId', async (req: Request, res: Response) => {
+    const idToken = extractBearer(req);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing Firebase authentication token.' });
+      return;
+    }
+    try {
+      const { uid } = await verifyFirebaseIdToken(idToken, FIREBASE_PROJECT_ID);
+      const queued = enqueueLinuxRemoteAction(
+        uid,
+        String(req.params.deviceId || ''),
+        (req.body || {}) as Record<string, unknown>
+      );
+      res.json({ ok: true, queued });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to queue Linux remote input.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/webrtc/signal', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing authentication token.' });
+      return;
+    }
+    try {
+      const checkinOwner = verifyMdmCheckinToken(token);
+      if (checkinOwner) {
+        const signal = pushLinuxWebRtcSignal(
+          checkinOwner,
+          'agent',
+          (req.body || {}) as Record<string, unknown>
+        );
+        res.json({ ok: true, id: signal.id });
+        return;
+      }
+      const { uid } = await verifyFirebaseIdToken(token, FIREBASE_PROJECT_ID);
+      const signal = pushLinuxWebRtcSignal(
+        uid,
+        'admin',
+        (req.body || {}) as Record<string, unknown>
+      );
+      res.json({ ok: true, id: signal.id });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to send WebRTC signal.',
+      });
+    }
+  });
+
+  app.get('/api/linux-mdm/webrtc/signal/:deviceId', async (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing authentication token.' });
+      return;
+    }
+    const deviceId = String(req.params.deviceId || '');
+    try {
+      const checkinOwner = verifyMdmCheckinToken(token);
+      if (checkinOwner) {
+        const signals = popLinuxWebRtcSignals(checkinOwner, deviceId, 'agent');
+        res.json({ ok: true, signals });
+        return;
+      }
+      const { uid } = await verifyFirebaseIdToken(token, FIREBASE_PROJECT_ID);
+      const signals = popLinuxWebRtcSignals(uid, deviceId, 'admin');
+      res.json({ ok: true, signals });
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Unable to poll WebRTC signals.',
+      });
+    }
+  });
+
+  app.post('/api/linux-mdm/agent/ack', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    if (!token) {
+      res.status(401).json({ error: 'Missing check-in Bearer token.' });
+      return;
+    }
+    const ownerId = verifyMdmCheckinToken(token);
+    if (!ownerId) {
+      res.status(403).json({ error: 'Invalid check-in token.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      commandId?: unknown;
+      status?: unknown;
+      resultMessage?: unknown;
+    };
+    const ok = ackLinuxCommand(
+      ownerId,
+      String(body.commandId || ''),
+      String(body.status || 'failed'),
+      String(body.resultMessage || '')
+    );
+    res.json({ ok });
   });
 
   // =========================================================================
